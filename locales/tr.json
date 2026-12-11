@@ -1290,6 +1290,18 @@
   "{0} (row {1})": "{0} ({1}. satır)",
   "Clear this place": "Bu yeri boşalt",
   "Pick a layout for each row, then click a place to choose what goes there: in a round place a module is a round button, in the others a tile. A row with places left empty closes up in the control centre. Wi-Fi, Bluetooth, battery, casting, brightness and sound always stay.": "Her satır için bir düzen seçin, ardından oraya ne geleceğini seçmek için bir yere tıklayın: yuvarlak bir yerde modül yuvarlak bir düğmedir, diğerlerinde bir kutucuk. Boş yeri kalan bir satır denetim merkezinde kapanır. Wi-Fi, Bluetooth, pil, yansıtma, parlaklık ve ses her zaman kalır.",
-  "Round buttons": "Yuvarlak düğmeler"
+  "Round buttons": "Yuvarlak düğmeler",
+    "Buoy notification": "Buoy notification",
+    "Buoy while the bar is hidden": "Buoy while the bar is hidden",
+    "Hide the buoy over games": "Hide the buoy over games",
+    "Buoy quality": "Buoy quality",
+    "Balanced": "Balanced",
+    "Best": "Best",
+    "No effects": "No effects",
+    "Sea edge": "Sea edge",
+    "Follow Dock": "Follow Dock",
+    "Screen bottom": "Screen bottom",
+    "Click through the buoy": "Click through the buoy",
+    "An app's icon rises from a thin sea at the Dock's screen edge like a buoy. Only while the Dock is hidden.": "An app's icon rises from a thin sea at the Dock's screen edge like a buoy. Only while the Dock is hidden."
  }
 }

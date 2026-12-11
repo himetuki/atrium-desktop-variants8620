@@ -624,6 +624,16 @@ void Bar::SetItems(std::vector<TaskItem> items)
 {
     // Title changes (a browser switching tabs) only affect the tooltips; skip
     // the relayout and the redraw unless something visible changed.
+    const bool wasHidden = visible_ && !ShownOnScreen() && !allItems_.empty();
+    if (wasHidden && onAttentionRise) {
+        for (const auto& n : items) {
+            if (!n.attention)
+                continue;
+            const auto old = std::find_if(allItems_.begin(), allItems_.end(), [&](const TaskItem& t) { return t.key == n.key; });
+            if (old == allItems_.end() || !old->attention)
+                onAttentionRise(n.key);
+        }
+    }
     bool same = AreBarItemListsVisuallyEqual(items, allItems_);
     allItems_ = std::move(items);
     if (filterTasks_)
@@ -878,6 +888,8 @@ void Bar::UpdateAutoHide()
         Publish();
     }
     UpdateNearWatch();
+    if (onShown)
+        onShown();
     if (visible_ && !ScanAboveVisual(BarRect(), ShellTaskbar(), revealed_ || (settings_.autoHide == L"never" && !settings_.barFullscreenHide)).ignoredCover)
         Raise();
 }
