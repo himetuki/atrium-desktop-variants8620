@@ -38,8 +38,7 @@ void BuoyModel::Begin(double now, uint32_t seed, const BuoyTuning& tuning)
     std::uniform_real_distribution<float> angle(-tuning_.randomTiltDeg, tuning_.randomTiltDeg);
     randomAngle_ = angle(rng) * kPi / 180.0f;
     angle_ = randomAngle_;
-    std::uniform_real_distribution<float> spin(-tuning_.riseInitialAngularSpeedDeg,
-                                               tuning_.riseInitialAngularSpeedDeg);
+    std::uniform_real_distribution<float> spin(-tuning_.riseInitialAngularSpeedDeg, tuning_.riseInitialAngularSpeedDeg);
     initialAngularSpeed_ = spin(rng) * kPi / 180.0f;
     angularVel_ = initialAngularSpeed_;
     splash_ = false;
@@ -101,15 +100,13 @@ void BuoyModel::IntegrateRighting(double now, float waveSlope, float dt)
     const float error = angle_ - target;
     const float threshold = std::max(0.0f, tuning_.rightingThresholdDeg) * kPi / 180.0f;
     const float active = std::abs(error) > threshold ? 1.0f : 0.0f;
-    const float flow = tuning_.rightingFlowTorque *
-                       std::sin(float(now / 1000.0) * tuning_.rightingFlowFrequency + randomAngle_ * 3.1f);
+    const float flow = tuning_.rightingFlowTorque * std::sin(float(now / 1000.0) * tuning_.rightingFlowFrequency + randomAngle_ * 3.1f);
     const float torque = -(active * tuning_.rightingStiffness + tuning_.passiveRightingStiffness) * error + flow;
     const float inertia = std::max(0.05f, tuning_.rightingInertia);
     angularVel_ += (torque - tuning_.rightingDamping * angularVel_) * dt / inertia;
     const float maxSpin = std::max(0.05f, tuning_.rightingMaxAngularSpeed);
     angularVel_ = std::clamp(angularVel_, -maxSpin, maxSpin);
-    angle_ = std::clamp(angle_ + angularVel_ * dt,
-                        -std::max(tiltMax, tuning_.riseMaxTiltDeg * kPi / 180.0f),
+    angle_ = std::clamp(angle_ + angularVel_ * dt, -std::max(tiltMax, tuning_.riseMaxTiltDeg * kPi / 180.0f),
                         std::max(tiltMax, tuning_.riseMaxTiltDeg * kPi / 180.0f));
 }
 
@@ -121,6 +118,41 @@ void BuoyModel::StartSink(double now)
     vel_ = -std::max(0.0f, tuning_.sinkInitialSpeed);
     splash_ = true;
     splashStrength_ = tuning_.sinkSplashStrength;
+}
+
+void BuoyModel::StepSink(double now, float dt, BuoyFrame& f)
+{
+    // Fall back through the sea. Gravity dominates the residual buoyancy,
+    // water drag resists the motion, and the contact source keeps the same
+    // height field coupled to the sinking icon. Opacity is untouched while
+    // any part of the icon can still be seen; fading starts only after the
+    // icon is completely below the screen edge.
+    if (disappearStart_ <= 0)
+        disappearStart_ = now;
+    const float half = Half();
+    const float eq = Equilibrium();
+    const float submerged = std::clamp((half - perp_) / std::max(1.0f, 2.0f * half), 0.0f, 1.0f);
+    const float accel = -tuning_.sinkGravity + tuning_.sinkBuoyancy * submerged - tuning_.sinkDrag * vel_;
+    vel_ += accel * dt;
+    perp_ += vel_ * dt;
+    const float top = perp_ + half;
+    const float startTop = eq + half;
+    const float endTop = -std::max(0.0f, tuning_.sinkExitMargin);
+    f.sinkProgress = std::clamp((startTop - top) / std::max(1.0f, startTop - endTop), 0.0f, 1.0f);
+    if (fadeStart_ <= 0 && top <= endTop)
+        fadeStart_ = now;
+    f.sinkComplete = fadeStart_ > 0;
+    float opacity = 1.0f;
+    if (fadeStart_ > 0)
+        opacity = float(std::clamp(1.0 - (now - fadeStart_) / std::max(1.0, tuning_.sinkFadeMs), 0.0, 1.0));
+    f.scale = 1.0f;
+    f.opacity = opacity;
+    f.phase = phase_;
+    if (fadeStart_ > 0 && now - fadeStart_ >= tuning_.sinkFadeMs) {
+        phase_ = BuoyPhase::Done;
+        f.active = false;
+        f.phase = phase_;
+    }
 }
 
 BuoyFrame BuoyModel::Step(double now, float waveHeight, float waveSlope)
@@ -153,13 +185,12 @@ BuoyFrame BuoyModel::Step(double now, float waveHeight, float waveSlope)
         const float submerged = std::clamp((half - perp_) / std::max(1.0f, 2.0f * half), 0.0f, 1.0f);
         const float tiltMax = std::max(0.0f, tuning_.riseMaxTiltDeg) * kPi / 180.0f;
         const float waveTilt = std::clamp(waveSlope * tuning_.riseWaveTiltGain, -tiltMax, tiltMax);
-        const float flow = tuning_.riseFlowTorque * submerged * (1.0f - 0.7f * u) *
-                           std::sin(float(now / 1000.0) * tuning_.riseFlowFrequency + randomAngle_ * 3.1f);
+        const float flow =
+            tuning_.riseFlowTorque * submerged * (1.0f - 0.7f * u) * std::sin(float(now / 1000.0) * tuning_.riseFlowFrequency + randomAngle_ * 3.1f);
         const float torque = -tuning_.riseRightingStiffness * (angle_ - waveTilt) * submerged + flow;
         const float inertia = std::max(0.05f, tuning_.riseInertia);
         const float surfaceSettle = std::clamp((u - 0.55f) / 0.45f, 0.0f, 1.0f);
-        const float angularDamping = tuning_.riseAngularDamping +
-                                     tuning_.riseSurfaceDamping * surfaceSettle * surfaceSettle;
+        const float angularDamping = tuning_.riseAngularDamping + tuning_.riseSurfaceDamping * surfaceSettle * surfaceSettle;
         angularVel_ += (torque - angularDamping * angularVel_) * dt / inertia;
         const float maxSpin = std::max(0.05f, tuning_.riseMaxAngularSpeed);
         angularVel_ = std::clamp(angularVel_, -maxSpin, maxSpin);
@@ -182,8 +213,7 @@ BuoyFrame BuoyModel::Step(double now, float waveHeight, float waveSlope)
             // The buoy must not jump clear of the water: cap the first
             // overshoot at the waterline and let the spring pull it back.
             perp_ = half;
-            if (vel_ > 0)
-                vel_ = 0;
+            vel_ = std::min(vel_, 0.0f);
         }
         IntegrateRighting(now, waveSlope, dt);
         if (phase_ == BuoyPhase::Interface && !breakthrough_ && perp_ >= 0.0f) {
@@ -212,36 +242,9 @@ BuoyFrame BuoyModel::Step(double now, float waveHeight, float waveSlope)
         }
         f.phase = phase_;
     } else if (phase_ == BuoyPhase::Disappear) {
-        // Fall back through the sea. Gravity dominates the residual buoyancy,
-        // water drag resists the motion, and the contact source keeps the same
-        // height field coupled to the sinking icon. Opacity is untouched while
-        // any part of the icon can still be seen; fading starts only after the
-        // icon is completely below the screen edge.
-        if (disappearStart_ <= 0)
-            disappearStart_ = now;
-        const float submerged = std::clamp((half - perp_) / std::max(1.0f, 2.0f * half), 0.0f, 1.0f);
-        const float accel = -tuning_.sinkGravity + tuning_.sinkBuoyancy * submerged - tuning_.sinkDrag * vel_;
-        vel_ += accel * dt;
-        perp_ += vel_ * dt;
-        const float top = perp_ + half;
-        const float startTop = eq + half;
-        const float endTop = -std::max(0.0f, tuning_.sinkExitMargin);
-        f.sinkProgress = std::clamp((startTop - top) / std::max(1.0f, startTop - endTop), 0.0f, 1.0f);
-        if (fadeStart_ <= 0 && top <= endTop)
-            fadeStart_ = now;
-        f.sinkComplete = fadeStart_ > 0;
-        float opacity = 1.0f;
-        if (fadeStart_ > 0)
-            opacity = float(std::clamp(1.0 - (now - fadeStart_) / std::max(1.0, tuning_.sinkFadeMs), 0.0, 1.0));
-        f.scale = 1.0f;
-        f.opacity = opacity;
-        f.phase = phase_;
-        if (fadeStart_ > 0 && now - fadeStart_ >= tuning_.sinkFadeMs) {
-            phase_ = BuoyPhase::Done;
-            f.active = false;
-            f.phase = phase_;
+        StepSink(now, dt, f);
+        if (phase_ == BuoyPhase::Done)
             return f;
-        }
     } else {
         return f;
     }
@@ -271,17 +274,13 @@ BuoyFrame BuoyModel::Step(double now, float waveHeight, float waveSlope)
     }
     if (breakthrough_) {
         f.breakthrough = true;
-        const float speed = std::clamp(std::abs(vel_) / std::max(1.0f, tuning_.breakthroughSpeedRef),
-                                       0.35f, 2.0f);
+        const float speed = std::clamp(std::abs(vel_) / std::max(1.0f, tuning_.breakthroughSpeedRef), 0.35f, 2.0f);
         f.breakthroughStrength = tuning_.breakthroughStrength * speed;
         breakthrough_ = false;
     }
     return f;
 }
 
-void BuoyModel::Cancel()
-{
-    phase_ = BuoyPhase::Done;
-}
+void BuoyModel::Cancel() { phase_ = BuoyPhase::Done; }
 
 } // namespace atrium

@@ -629,7 +629,7 @@ void Bar::SetItems(std::vector<TaskItem> items)
         for (const auto& n : items) {
             if (!n.attention)
                 continue;
-            const auto old = std::find_if(allItems_.begin(), allItems_.end(), [&](const TaskItem& t) { return t.key == n.key; });
+            const auto old = std::ranges::find_if(allItems_, [&](const TaskItem& t) { return t.key == n.key; });
             if (old == allItems_.end() || !old->attention)
                 onAttentionRise(n.key);
         }

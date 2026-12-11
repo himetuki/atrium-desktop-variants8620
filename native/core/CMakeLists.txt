@@ -146,7 +146,7 @@ add_library(atrium_core_lib STATIC
     ui/ime_bubble.cpp
     ui/ime_bubble_model.cpp
     ui/buoy_model.cpp
-    ui/moonrise.cpp
+    moonrise.cpp
     ui/moonrise_model.cpp
     ui/launchpad.cpp
     ui/launchpad_categories_ui.cpp

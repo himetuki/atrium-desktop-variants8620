@@ -46,13 +46,20 @@ MoonEdge ToMoonEdge(BarEdge edge)
 
 class Moonrise::Host {
 public:
+    Host(const Host&) = delete;
+    Host& operator=(const Host&) = delete;
+    Host(Host&&) = delete;
+    Host& operator=(Host&&) = delete;
     Host(Moonrise& owner, Bar& bar, HINSTANCE instance, const MoonConfig& config)
-        : owner_(owner), bar_(bar), instance_(instance), config_(config)
+        : owner_(owner),
+          bar_(bar),
+          instance_(instance),
+          config_(config),
+          barEdge_(bar.Edge())
     {
         const RECT br = bar_.BarRect();
         const RECT fallback = bar_.WindowRect();
         barRect_ = (br.right > br.left && br.bottom > br.top) ? br : fallback;
-        barEdge_ = bar_.Edge();
         MONITORINFO mi{sizeof(mi)};
         if (!GetMonitorInfoW(bar_.Monitor(), &mi))
             return;
@@ -93,19 +100,11 @@ public:
         RECT rect{};
         const int perpPx = int(std::lround(perpLen_ * scale_));
         switch (edge_) {
-        case MoonEdge::Top:
-            rect = RECT{alongStart_, monitorRect_.top, alongStart_ + alongLen_, monitorRect_.top + perpPx};
-            break;
-        case MoonEdge::Left:
-            rect = RECT{monitorRect_.left, alongStart_, monitorRect_.left + perpPx, alongStart_ + alongLen_};
-            break;
-        case MoonEdge::Right:
-            rect = RECT{monitorRect_.right - perpPx, alongStart_, monitorRect_.right, alongStart_ + alongLen_};
-            break;
+        case MoonEdge::Top: rect = RECT{alongStart_, monitorRect_.top, alongStart_ + alongLen_, monitorRect_.top + perpPx}; break;
+        case MoonEdge::Left: rect = RECT{monitorRect_.left, alongStart_, monitorRect_.left + perpPx, alongStart_ + alongLen_}; break;
+        case MoonEdge::Right: rect = RECT{monitorRect_.right - perpPx, alongStart_, monitorRect_.right, alongStart_ + alongLen_}; break;
         case MoonEdge::Bottom:
-        default:
-            rect = RECT{alongStart_, monitorRect_.bottom - perpPx, alongStart_ + alongLen_, monitorRect_.bottom};
-            break;
+        default: rect = RECT{alongStart_, monitorRect_.bottom - perpPx, alongStart_ + alongLen_, monitorRect_.bottom}; break;
         }
         overlayRect_ = rect;
         overlay_ = std::make_unique<Surface>(instance_, L"Atrium Moonrise", false, 0.0f, false, true);
@@ -123,10 +122,7 @@ public:
         overlay_->SetShapes(gone);
     }
 
-    ~Host()
-    {
-        Stop();
-    }
+    ~Host() { Stop(); }
 
     HMONITOR Monitor() const { return monitor_; }
     Bar* OwnerBar() const { return &bar_; }
@@ -155,14 +151,14 @@ public:
         const bool horizontal = edge_ == MoonEdge::Bottom || edge_ == MoonEdge::Top;
         float along = 0;
         if (config_.followDock) {
-            along = horizontal ? float((entry.left + entry.right) / 2 - alongStart_) / scale_
-                               : float((entry.top + entry.bottom) / 2 - alongStart_) / scale_;
+            along = horizontal ? float(entry.left + entry.right) * 0.5f / scale_ - float(alongStart_) / scale_ :
+                                 float(entry.top + entry.bottom) * 0.5f / scale_ - float(alongStart_) / scale_;
         } else if (barEdge_ == BarEdge::Left || barEdge_ == BarEdge::Right) {
             const float h = float(std::max<LONG>(1, barRect_.bottom - barRect_.top));
-            along = float((entry.top + entry.bottom) / 2 - barRect_.top) / h * seaLenDip_;
+            along = (float(entry.top + entry.bottom) * 0.5f - float(barRect_.top)) / h * seaLenDip_;
         } else {
             const float w = float(std::max<LONG>(1, barRect_.right - barRect_.left));
-            along = float((entry.left + entry.right) / 2 - barRect_.left) / w * seaLenDip_;
+            along = (float(entry.left + entry.right) * 0.5f - float(barRect_.left)) / w * seaLenDip_;
         }
         Moon moon;
         moon.key = key;
@@ -186,8 +182,7 @@ public:
             seaStarted_ = true;
             stopPending_ = false;
             sea_.Begin(now, MoonSeedFor(L"sea", uint64_t(now), 0x534541u), config_.sea);
-            overlay_->Show(overlayRect_, false, POINT{(overlayRect_.left + overlayRect_.right) / 2, overlayRect_.bottom},
-                           false, true);
+            overlay_->Show(overlayRect_, false, POINT{(overlayRect_.left + overlayRect_.right) / 2, overlayRect_.bottom}, false, true);
             StartTimer();
         }
         overlay_->Invalidate();
@@ -253,8 +248,7 @@ private:
 
     D2D1_POINT_2F SurfacePoint(float along, float height) const
     {
-        const D2D1_POINT_2F p = BallLocal(edge_, std::clamp(along, 0.0f, seaLenDip_),
-                                          0.0f, contentW_, contentH_);
+        const D2D1_POINT_2F p = BallLocal(edge_, std::clamp(along, 0.0f, seaLenDip_), 0.0f, contentW_, contentH_);
         switch (edge_) {
         case MoonEdge::Bottom: return D2D1::Point2F(p.x, p.y - height);
         case MoonEdge::Top: return D2D1::Point2F(p.x, p.y + height);
@@ -277,10 +271,8 @@ private:
             return seed;
         };
         const float jitter = std::clamp(config_.buoy.breakthroughCountJitter, 0.0f, 0.9f);
-        const int drops = int(std::lround(float(dropsMax) *
-                                          (1.0f - jitter * float(next() & 1023u) / 1023.0f)));
-        const int bubbles = int(std::lround(float(bubblesMax) *
-                                            (1.0f - jitter * float(next() & 1023u) / 1023.0f)));
+        const int drops = int(std::lround(float(dropsMax) * (1.0f - jitter * float(next() & 1023u) / 1023.0f)));
+        const int bubbles = int(std::lround(float(bubblesMax) * (1.0f - jitter * float(next() & 1023u) / 1023.0f)));
         for (int i = 0; i < drops + bubbles; ++i) {
             const bool bubble = i >= drops;
             const float u1 = float(next() & 1023u) / 1023.0f;
@@ -297,9 +289,7 @@ private:
             p.vy = config_.buoy.particleSpeed * (0.30f + u4 * 0.95f) * strength;
             p.start = now;
             p.life = float(config_.buoy.particleLifeMs * (0.55 + u5 * 0.75));
-            p.lightLife = float(config_.buoy.particleLightFadeMs *
-                                (1.0 - std::clamp(config_.buoy.particleLightJitter, 0.0f, 0.8f) *
-                                           (1.0f - u3)));
+            p.lightLife = float(config_.buoy.particleLightFadeMs * (1.0 - std::clamp(config_.buoy.particleLightJitter, 0.0f, 0.8f) * (1.0f - u3)));
             p.size = config_.buoy.particleSize * sizeScale * (0.35f + u6 * 0.9f) * (bubble ? 0.55f : 1.0f);
             p.phase = u5 * 6.2831853f;
             p.glowScale = 0.55f + u6 * 0.8f;
@@ -311,16 +301,13 @@ private:
 
     void DrawSplashParticles(Canvas& c, double now)
     {
-        std::erase_if(particles_, [&](const SplashParticle& p) {
-            return now - p.start >= std::max(p.life, p.lightLife);
-        });
+        std::erase_if(particles_, [&](const SplashParticle& p) { return now - p.start >= std::max(p.life, p.lightLife); });
         const float drag = std::max(0.05f, config_.buoy.particleDrag);
         for (const SplashParticle& p : particles_) {
             const float age = float(std::clamp((now - p.start) / std::max(1.0f, p.life), 0.0, 1.0));
             const float travel = (1.0f - std::exp(-drag * age * 6.0f)) / drag;
             const float along = p.along0 + p.vx * travel;
-            const float height = std::max(0.0f, p.height0 + p.vy * travel -
-                                               0.5f * config_.buoy.particleGravity * age * age);
+            const float height = std::max(0.0f, p.height0 + p.vy * travel - 0.5f * config_.buoy.particleGravity * age * age);
             const D2D1_POINT_2F q = SurfacePoint(along, height);
             const float fade = 1.0f - age;
             if (age < 0.999f) {
@@ -332,29 +319,22 @@ private:
                 }
             }
             if (config_.buoy.particleGlowEnabled && config_.buoy.particleGlow > 0.01f) {
-                const float lightAge = float(std::clamp((now - p.start) /
-                                                        std::max(1.0f, p.lightLife), 0.0, 1.0));
+                const float lightAge = float(std::clamp((now - p.start) / std::max(1.0f, p.lightLife), 0.0, 1.0));
                 const float curve = std::max(0.1f, config_.buoy.particleLightFadeCurve);
                 const float lightFade = std::pow(1.0f - lightAge, curve);
-                const float flicker = 0.5f + 0.5f * std::sin(float(now / 1000.0) *
-                                        std::max(0.1f, config_.buoy.particleGlowFrequency) * p.glowFreq + p.phase);
+                const float flicker = 0.5f + 0.5f * std::sin(float(now / 1000.0) * std::max(0.1f, config_.buoy.particleGlowFrequency) * p.glowFreq + p.phase);
                 const float glow = config_.buoy.particleGlow * p.glowScale * lightFade * flicker;
                 if (height > 0.4f) {
-                    c.Circle(q.x, q.y, p.size * 2.2f,
-                             D2D1::ColorF(0.72f, 0.92f, 1.0f, glow * 0.22f));
+                    c.Circle(q.x, q.y, p.size * 2.2f, D2D1::ColorF(0.72f, 0.92f, 1.0f, glow * 0.22f));
                 } else {
                     const D2D1_POINT_2F s = SurfacePoint(along, 0.25f);
                     const float radius = p.size * std::max(0.5f, config_.buoy.particleSurfaceLightSize);
-                    c.Circle(s.x, s.y, radius,
-                             D2D1::ColorF(0.78f, 0.94f, 1.0f,
-                                          glow * std::max(0.0f, config_.buoy.particleSurfaceLightAlpha)));
-                    c.Circle(s.x, s.y, radius * 0.45f,
-                             D2D1::ColorF(0.96f, 1.0f, 1.0f, glow * 0.12f));
+                    c.Circle(s.x, s.y, radius, D2D1::ColorF(0.78f, 0.94f, 1.0f, glow * std::max(0.0f, config_.buoy.particleSurfaceLightAlpha)));
+                    c.Circle(s.x, s.y, radius * 0.45f, D2D1::ColorF(0.96f, 1.0f, 1.0f, glow * 0.12f));
                 }
             }
         }
     }
-
 
     void StartTimer()
     {
@@ -474,177 +454,177 @@ private:
         }
     }
 
+    struct SeaSamples {
+        int n = 0;
+        float len = 0;
+        float edgePerp = 0;
+        float perpExtent = 0;
+        std::array<float, MoonSeaModel::kMaxSamples + 1> x{};
+        std::array<float, MoonSeaModel::kMaxSamples + 1> perp{};
+        std::array<float, MoonSeaModel::kMaxSamples + 1> foam{};
+    };
+
+    D2D1_POINT_2F SeaPoint(float along, float perp) const
+    {
+        if (edge_ == MoonEdge::Bottom || edge_ == MoonEdge::Top)
+            return D2D1::Point2F(along, perp);
+        return D2D1::Point2F(perp, along);
+    }
+
+    float SeaSurfacePerp(float h) const
+    {
+        const float thickness = 6.0f;
+        const float basePerp = edge_ == MoonEdge::Bottom ? contentH_ - thickness :
+                               edge_ == MoonEdge::Top    ? thickness :
+                               edge_ == MoonEdge::Left   ? thickness :
+                                                           contentW_ - thickness;
+        const float inward = edge_ == MoonEdge::Bottom ? basePerp - h :
+                             edge_ == MoonEdge::Top    ? basePerp + h :
+                             edge_ == MoonEdge::Left   ? basePerp + h :
+                                                         basePerp - h;
+        const float perpExtent = (edge_ == MoonEdge::Bottom || edge_ == MoonEdge::Top) ? contentH_ : contentW_;
+        return std::clamp(inward, 0.0f, perpExtent);
+    }
+
+    void BuildSeaSamples(SeaSamples& s, float seconds, double now)
+    {
+        for (int i = 0; i <= s.n; ++i) {
+            const float along = s.len * float(i) / float(s.n);
+            const MoonSeaSample sample = sea_.Sample(along, seconds, now);
+            s.x[i] = std::clamp(sample.x, 0.0f, s.len);
+            s.perp[i] = SeaSurfacePerp(sample.height);
+            s.foam[i] = sample.foam;
+        }
+    }
+
+    void DrawSeaBody(Canvas& c, const SeaSamples& s) const
+    {
+        std::array<D2D1_POINT_2F, 2 * (MoonSeaModel::kMaxSamples + 1)> poly{};
+        int count = 0;
+        for (int i = 0; i <= s.n; ++i)
+            poly[count++] = SeaPoint(s.x[i], s.perp[i]);
+        for (int i = s.n; i >= 0; --i)
+            poly[count++] = SeaPoint(s.len * float(i) / float(s.n), s.edgePerp);
+        c.Polygon(std::span<const D2D1_POINT_2F>(poly.data(), size_t(count)), D2D1::ColorF(0.94f, 0.97f, 1.0f, sea_.Tuning().glassOpacity), 0);
+    }
+
+    void DrawSeaContours(Canvas& c, const SeaSamples& s) const
+    {
+        const MoonSeaTuning& st = sea_.Tuning();
+        const int contours = std::clamp(st.contours, 0, 3);
+        for (int k = 0; k <= contours; ++k) {
+            const float band = 0.55f + 0.80f * float(k);
+            std::array<D2D1_POINT_2F, 2 * (MoonSeaModel::kMaxSamples + 1)> poly{};
+            int count = 0;
+            for (int i = 0; i <= s.n; ++i)
+                poly[count++] = SeaPoint(s.x[i], s.perp[i]);
+            for (int i = s.n; i >= 0; --i) {
+                const float p = edge_ == MoonEdge::Bottom ? s.perp[i] + band :
+                                edge_ == MoonEdge::Top    ? s.perp[i] - band :
+                                edge_ == MoonEdge::Left   ? s.perp[i] - band :
+                                                            s.perp[i] + band;
+                poly[count++] = SeaPoint(s.x[i], std::clamp(p, 0.0f, s.perpExtent));
+            }
+            const float alpha = k == 0 ? 0.30f : 0.145f / float(k);
+            c.Polygon(std::span<const D2D1_POINT_2F>(poly.data(), size_t(count)), D2D1::ColorF(0.96f, 0.99f, 1.0f, alpha), 0);
+        }
+    }
+
+    void DrawSeaFoam(Canvas& c, const SeaSamples& s) const
+    {
+        const MoonSeaTuning& st = sea_.Tuning();
+        if (st.foamThickness <= 0.05f)
+            return;
+        const float dir = edge_ == MoonEdge::Bottom ? 1.0f : edge_ == MoonEdge::Top ? -1.0f : edge_ == MoonEdge::Left ? -1.0f : 1.0f;
+        for (int i = 0; i < s.n; ++i) {
+            const float f = 0.5f * (s.foam[i] + s.foam[i + 1]);
+            if (f <= st.foamThreshold)
+                continue;
+            const float foamBand = st.foamThickness * (0.55f + 0.65f * f);
+            const float p0 = std::clamp(s.perp[i] + dir * foamBand, 0.0f, s.perpExtent);
+            const float p1 = std::clamp(s.perp[i + 1] + dir * foamBand, 0.0f, s.perpExtent);
+            const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]), SeaPoint(s.x[i + 1], p1), SeaPoint(s.x[i], p0)};
+            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), D2D1::ColorF(0.90f, 0.98f, 1.0f, std::min(0.85f, f * 1.15f)), 0);
+        }
+    }
+
+    void DrawSeaRainbow(Canvas& c, const SeaSamples& s, float seconds) const
+    {
+        const MoonSeaTuning& st = sea_.Tuning();
+        if (st.rainbowStrength <= 0.001f || st.rainbowThickness <= 0.05f)
+            return;
+        const float dir = edge_ == MoonEdge::Bottom ? 1.0f : edge_ == MoonEdge::Top ? -1.0f : edge_ == MoonEdge::Left ? -1.0f : 1.0f;
+        auto hueColor = [](float h, float a) {
+            h -= std::floor(h);
+            const float r = std::clamp(std::abs(h * 6.0f - 3.0f) - 1.0f, 0.0f, 1.0f);
+            const float g = std::clamp(2.0f - std::abs(h * 6.0f - 2.0f), 0.0f, 1.0f);
+            const float b = std::clamp(2.0f - std::abs(h * 6.0f - 4.0f), 0.0f, 1.0f);
+            return D2D1::ColorF(r, g, b, a);
+        };
+        for (int i = 0; i < s.n; ++i) {
+            const float hue = float(i) / float(s.n) * st.rainbowCycles + seconds * st.rainbowSpeed;
+            const float p0 = std::clamp(s.perp[i] + dir * st.rainbowThickness, 0.0f, s.perpExtent);
+            const float p1 = std::clamp(s.perp[i + 1] + dir * st.rainbowThickness, 0.0f, s.perpExtent);
+            const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]), SeaPoint(s.x[i + 1], p1), SeaPoint(s.x[i], p0)};
+            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), hueColor(hue, st.rainbowStrength), 0);
+        }
+    }
+
+    void DrawSeaSpecular(Canvas& c, const SeaSamples& s, float seconds, double now) const
+    {
+        const MoonSeaTuning& st = sea_.Tuning();
+        const float lLen = std::sqrt(st.lightX * st.lightX + st.lightY * st.lightY + st.lightZ * st.lightZ);
+        const float vLen = std::sqrt(st.viewX * st.viewX + st.viewY * st.viewY + st.viewZ * st.viewZ);
+        if (lLen <= 0.001f || vLen <= 0.001f)
+            return;
+        const float lx = st.lightX / lLen, ly = st.lightY / lLen, lz = st.lightZ / lLen;
+        const float vx = st.viewX / vLen, vy = st.viewY / vLen, vz = st.viewZ / vLen;
+        float hx = lx + vx, hy = ly + vy, hz = lz + vz;
+        const float hLen = std::sqrt(hx * hx + hy * hy + hz * hz);
+        if (hLen <= 0.001f)
+            return;
+        hx /= hLen;
+        hz /= hLen;
+        const int density = std::clamp(st.specularDensity, 8, MoonSeaModel::kMaxSamples);
+        const float power = std::clamp(st.specularPower, 2.0f, 256.0f);
+        const float threshold = std::clamp(st.specularThreshold, 0.0f, 0.95f);
+        const float strength = std::clamp(st.specularStrength, 0.0f, 1.5f);
+        for (int i = 0; i < density; ++i) {
+            const float along = s.len * (float(i) + 0.5f) / float(density);
+            const MoonSeaSample sample = sea_.Sample(along, seconds, now);
+            const float nLen = std::sqrt(sample.slope * sample.slope + 1.0f);
+            const float nx = -sample.slope / nLen;
+            const float nz = 1.0f / nLen;
+            const float ndoth = std::max(0.0f, nx * hx + nz * hz);
+            const float spec = std::pow(ndoth, power);
+            if (spec < threshold)
+                continue;
+            const float alpha = std::min(0.82f, strength * spec);
+            if (alpha <= 0.002f)
+                continue;
+            const D2D1_POINT_2F p = SeaPoint(std::clamp(sample.x, 0.0f, s.len), SeaSurfacePerp(sample.height));
+            const float patch = std::clamp(st.specularSize * (0.55f + 0.85f * spec), 0.7f, 8.0f);
+            c.Fill(D2D1::RectF(p.x - patch, p.y - patch, p.x + patch, p.y + patch), patch, D2D1::ColorF(0.99f, 0.995f, 1.0f, alpha));
+        }
+    }
+
     void DrawSea(Canvas& c, double now)
     {
         if (!seaStarted_)
             return;
-        const bool horizontal = edge_ == MoonEdge::Bottom || edge_ == MoonEdge::Top;
-        const float len = horizontal ? contentW_ : contentH_;
-        const MoonSeaTuning& st = sea_.Tuning();
-        if (len <= 1)
+        SeaSamples s;
+        s.n = std::clamp(sea_.Tuning().samples, 16, MoonSeaModel::kMaxSamples);
+        s.len = (edge_ == MoonEdge::Bottom || edge_ == MoonEdge::Top) ? contentW_ : contentH_;
+        s.perpExtent = (edge_ == MoonEdge::Bottom || edge_ == MoonEdge::Top) ? contentH_ : contentW_;
+        s.edgePerp = edge_ == MoonEdge::Bottom ? contentH_ : edge_ == MoonEdge::Top ? 0.0f : edge_ == MoonEdge::Left ? 0.0f : contentW_;
+        if (s.len <= 1)
             return;
-        const float thickness = 6.0f;
-        const double seconds = now / 1000.0;
-        const float perpExtent = horizontal ? contentH_ : contentW_;
-        const float edgePerp = edge_ == MoonEdge::Bottom ? contentH_
-                              : edge_ == MoonEdge::Top ? 0.0f
-                              : edge_ == MoonEdge::Left ? 0.0f
-                                                       : contentW_;
-        const float basePerp = edge_ == MoonEdge::Bottom ? contentH_ - thickness
-                              : edge_ == MoonEdge::Top ? thickness
-                              : edge_ == MoonEdge::Left ? thickness
-                                                       : contentW_ - thickness;
-        // Positive height is into the screen (away from the physical edge).
-        auto surfacePerp = [&](float h) {
-            const float inward = edge_ == MoonEdge::Bottom ? basePerp - h
-                               : edge_ == MoonEdge::Top ? basePerp + h
-                               : edge_ == MoonEdge::Left ? basePerp + h
-                                                        : basePerp - h;
-            return std::clamp(inward, 0.0f, perpExtent);
-        };
-        auto point = [&](float along, float perp) -> D2D1_POINT_2F {
-            if (horizontal)
-                return D2D1::Point2F(along, perp);
-            return D2D1::Point2F(perp, along);
-        };
-        const int n = std::clamp(st.samples, 16, MoonSeaModel::kMaxSamples);
-        std::array<D2D1_POINT_2F, 2 * (MoonSeaModel::kMaxSamples + 1)> poly{};
-        std::array<float, MoonSeaModel::kMaxSamples + 1> surfaceX{};
-        std::array<float, MoonSeaModel::kMaxSamples + 1> surfacePerpAt{};
-        std::array<float, MoonSeaModel::kMaxSamples + 1> foamAt{};
-
-        for (int i = 0; i <= n; ++i) {
-            const float along = len * float(i) / float(n);
-            const MoonSeaSample s = sea_.Sample(along, float(seconds), now);
-            surfaceX[size_t(i)] = std::clamp(s.x, 0.0f, len);
-            surfacePerpAt[size_t(i)] = surfacePerp(s.height);
-            foamAt[size_t(i)] = s.foam;
-        }
-        // The water body: the wave surface above, the physical screen edge below.
-        int count = 0;
-        for (int i = 0; i <= n; ++i)
-            poly[size_t(count++)] = point(surfaceX[size_t(i)], surfacePerpAt[size_t(i)]);
-        for (int i = n; i >= 0; --i)
-            poly[size_t(count++)] = point(len * float(i) / float(n), edgePerp);
-        c.Polygon(std::span<const D2D1_POINT_2F>(poly.data(), size_t(count)),
-                  D2D1::ColorF(0.94f, 0.97f, 1.0f, st.glassOpacity), 0);
-
-        // Translucent crest bands make the spectral layers visible as rolling
-        // water, not a single flat line. They follow the same surface.
-        const int contours = std::clamp(st.contours, 0, 3);
-        for (int k = 0; k <= contours; ++k) {
-            const float band = 0.55f + 0.80f * float(k);
-            count = 0;
-            for (int i = 0; i <= n; ++i) {
-                poly[size_t(count++)] = point(surfaceX[size_t(i)], surfacePerpAt[size_t(i)]);
-            }
-            for (int i = n; i >= 0; --i) {
-                const float p = edge_ == MoonEdge::Bottom ? surfacePerpAt[size_t(i)] + band
-                               : edge_ == MoonEdge::Top ? surfacePerpAt[size_t(i)] - band
-                               : edge_ == MoonEdge::Left ? surfacePerpAt[size_t(i)] - band
-                                                        : surfacePerpAt[size_t(i)] + band;
-                poly[size_t(count++)] = point(surfaceX[size_t(i)], std::clamp(p, 0.0f, perpExtent));
-            }
-            const float alpha = k == 0 ? 0.30f : 0.145f / float(k);
-            c.Polygon(std::span<const D2D1_POINT_2F>(poly.data(), size_t(count)),
-                      D2D1::ColorF(0.96f, 0.99f, 1.0f, alpha), 0);
-        }
-
-        // Whitewater foam is part of the same sea state: it is sampled from the
-        // contact impulses/height field and drawn as a thin band on the water
-        // surface, with no particle overlay or separate layer.
-        if (st.foamThickness > 0.05f) {
-            const float dir = edge_ == MoonEdge::Bottom ? 1.0f
-                            : edge_ == MoonEdge::Top ? -1.0f
-                            : edge_ == MoonEdge::Left ? -1.0f
-                                                      : 1.0f;
-            for (int i = 0; i < n; ++i) {
-                const float f = 0.5f * (foamAt[size_t(i)] + foamAt[size_t(i + 1)]);
-                if (f <= st.foamThreshold)
-                    continue;
-                const float foamBand = st.foamThickness * (0.55f + 0.65f * f);
-                const float p0 = std::clamp(surfacePerpAt[size_t(i)] + dir * foamBand, 0.0f, perpExtent);
-                const float p1 = std::clamp(surfacePerpAt[size_t(i + 1)] + dir * foamBand, 0.0f, perpExtent);
-                const D2D1_POINT_2F quad[4] = {
-                    point(surfaceX[size_t(i)], surfacePerpAt[size_t(i)]),
-                    point(surfaceX[size_t(i + 1)], surfacePerpAt[size_t(i + 1)]),
-                    point(surfaceX[size_t(i + 1)], p1),
-                    point(surfaceX[size_t(i)], p0)};
-                c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4),
-                          D2D1::ColorF(0.90f, 0.98f, 1.0f, std::min(0.85f, f * 1.15f)), 0);
-            }
-        }
-
-        // Faint flowing rainbow: a low-opacity hue band on the same surface,
-        // inspired by the subtle rainbow flow of the HarmonyOS next nav bar.
-        // It is not blue water and never a separate overlay pass.
-        if (st.rainbowStrength > 0.001f && st.rainbowThickness > 0.05f) {
-            const float rdir = edge_ == MoonEdge::Bottom ? 1.0f
-                             : edge_ == MoonEdge::Top ? -1.0f
-                             : edge_ == MoonEdge::Left ? -1.0f
-                                                      : 1.0f;
-            auto hueColor = [](float h, float a) {
-                h -= std::floor(h);
-                const float r = std::clamp(std::abs(h * 6.0f - 3.0f) - 1.0f, 0.0f, 1.0f);
-                const float g = std::clamp(2.0f - std::abs(h * 6.0f - 2.0f), 0.0f, 1.0f);
-                const float b = std::clamp(2.0f - std::abs(h * 6.0f - 4.0f), 0.0f, 1.0f);
-                return D2D1::ColorF(r, g, b, a);
-            };
-            for (int i = 0; i < n; ++i) {
-                const float hue = float(i) / float(n) * st.rainbowCycles +
-                                  float(seconds) * st.rainbowSpeed;
-                const float p0 = std::clamp(surfacePerpAt[size_t(i)] + rdir * st.rainbowThickness, 0.0f, perpExtent);
-                const float p1 = std::clamp(surfacePerpAt[size_t(i + 1)] + rdir * st.rainbowThickness, 0.0f, perpExtent);
-                const D2D1_POINT_2F quad[4] = {
-                    point(surfaceX[size_t(i)], surfacePerpAt[size_t(i)]),
-                    point(surfaceX[size_t(i + 1)], surfacePerpAt[size_t(i + 1)]),
-                    point(surfaceX[size_t(i + 1)], p1),
-                    point(surfaceX[size_t(i)], p0)};
-                c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4),
-                          hueColor(hue, st.rainbowStrength), 0);
-            }
-        }
-
-        // with the configured light and view directions. No line sprites and no
-        // random white dots; soft highlight patches move with the waves and
-        // deepen/disappear as the surface slope changes.
-        const float lLen = std::sqrt(st.lightX * st.lightX + st.lightY * st.lightY + st.lightZ * st.lightZ);
-        const float vLen = std::sqrt(st.viewX * st.viewX + st.viewY * st.viewY + st.viewZ * st.viewZ);
-        if (lLen > 0.001f && vLen > 0.001f) {
-            const float lx = st.lightX / lLen, ly = st.lightY / lLen, lz = st.lightZ / lLen;
-            const float vx = st.viewX / vLen, vy = st.viewY / vLen, vz = st.viewZ / vLen;
-            float hx = lx + vx, hy = ly + vy, hz = lz + vz;
-            const float hLen = std::sqrt(hx * hx + hy * hy + hz * hz);
-            if (hLen > 0.001f) {
-                hx /= hLen;
-                hy /= hLen;
-                hz /= hLen;
-                const int density = std::clamp(st.specularDensity, 8, MoonSeaModel::kMaxSamples);
-                const float power = std::clamp(st.specularPower, 2.0f, 256.0f);
-                const float threshold = std::clamp(st.specularThreshold, 0.0f, 0.95f);
-                const float strength = std::clamp(st.specularStrength, 0.0f, 1.5f);
-                for (int i = 0; i < density; ++i) {
-                    const float along = len * (float(i) + 0.5f) / float(density);
-                    const MoonSeaSample s = sea_.Sample(along, float(seconds), now);
-                    // Local surface normal in 3D: z points toward the viewer,
-                    // x follows the along-slope of the same height field.
-                    const float nLen = std::sqrt(s.slope * s.slope + 1.0f);
-                    const float nx = -s.slope / nLen;
-                    const float nz = 1.0f / nLen;
-                    const float ndoth = std::max(0.0f, nx * hx + nz * hz);
-                    const float spec = std::pow(ndoth, power);
-                    if (spec < threshold)
-                        continue;
-                    const float alpha = std::min(0.82f, strength * spec);
-                    if (alpha <= 0.002f)
-                        continue;
-                    const D2D1_POINT_2F p = point(std::clamp(s.x, 0.0f, len), surfacePerp(s.height));
-                    const float patch = std::clamp(st.specularSize * (0.55f + 0.85f * spec), 0.7f, 8.0f);
-                    const D2D1_RECT_F r = D2D1::RectF(p.x - patch, p.y - patch, p.x + patch, p.y + patch);
-                    c.Fill(r, patch, D2D1::ColorF(0.99f, 0.995f, 1.0f, alpha));
-                }
-            }
-        }
+        BuildSeaSamples(s, float(now / 1000.0), now);
+        DrawSeaBody(c, s);
+        DrawSeaContours(c, s);
+        DrawSeaFoam(c, s);
+        DrawSeaRainbow(c, s, float(now / 1000.0));
+        DrawSeaSpecular(c, s, float(now / 1000.0), now);
     }
 
     void DrawBuoyPart(Canvas& c, Moon& m, bool above)
@@ -700,8 +680,7 @@ private:
             // just under the surface, so the emerging silhouette appears before
             // the icon visibly pops above the waterline.
             const float extinction = std::max(0.0f, config_.buoy.underwaterExtinction);
-            alpha *= std::clamp(std::exp(-extinction * submerged),
-                                config_.buoy.underwaterMinAlpha, 1.0f);
+            alpha *= std::clamp(std::exp(-extinction * submerged), config_.buoy.underwaterMinAlpha, 1.0f);
         }
         if (alpha <= 0.002f)
             return;
@@ -712,23 +691,16 @@ private:
         } else {
             const float iw = float(m.icon.width);
             const float ih = float(m.icon.height);
-            const D2D1_RECT_F src = D2D1::RectF(
-                iw * (visLeft - left) / (right - left),
-                ih * (visTop - top) / (bottom - top),
-                iw * (visRight - left) / (right - left),
-                ih * (visBottom - top) / (bottom - top));
-            const D2D1_POINT_2F quad[4] = {
-                D2D1::Point2F(visLeft, visTop), D2D1::Point2F(visRight, visTop),
-                D2D1::Point2F(visRight, visBottom), D2D1::Point2F(visLeft, visBottom)};
+            const D2D1_RECT_F src = D2D1::RectF(iw * (visLeft - left) / (right - left), ih * (visTop - top) / (bottom - top),
+                                                iw * (visRight - left) / (right - left), ih * (visBottom - top) / (bottom - top));
+            const D2D1_POINT_2F quad[4] = {D2D1::Point2F(visLeft, visTop), D2D1::Point2F(visRight, visTop), D2D1::Point2F(visRight, visBottom),
+                                           D2D1::Point2F(visLeft, visBottom)};
             c.ImageQuad(m.iconKey, m.icon, src, {quad[0], quad[1], quad[2], quad[3]}, 1.0f);
         }
         c.EndGroup();
     }
-    void Paint(Canvas& c)
+    void StepMoons(double now)
     {
-        if (!visible_)
-            return;
-        const double now = ClockMs();
         const float seconds = float(now / 1000.0);
         for (auto& m : moons_) {
             if (now < m.startAt) {
@@ -745,48 +717,46 @@ private:
                 const uint32_t seed = MoonSeedFor(m.key, uint64_t(now), 0x53504Cu);
                 sea_.AddSplash(m.along, now, seed, m.frame.splashStrength);
             }
-            if (m.frame.breakthrough) {
-                const float strength = std::max(0.1f, m.frame.breakthroughStrength);
-                const float side = std::max(1.0f, config_.buoy.breakthroughSideRadii * m.frame.half * 2.0f);
-                uint32_t asymSeed = MoonSeedFor(m.key, uint64_t(now), 0x4153594Du);
-                asymSeed ^= asymSeed << 13;
-                asymSeed ^= asymSeed >> 17;
-                const float asym = (float(asymSeed & 1023u) / 1023.0f * 2.0f - 1.0f) *
-                                   std::clamp(config_.buoy.breakthroughAsymmetry, 0.0f, 0.8f);
-                sea_.AddSplash(m.along - side, now, MoonSeedFor(m.key, uint64_t(now), 0x4C454654u),
-                               strength * (1.0f + asym));
-                sea_.AddSplash(m.along + side, now, MoonSeedFor(m.key, uint64_t(now), 0x52474854u),
-                               strength * (1.0f - asym));
-                SpawnBreakthrough(m, now, strength);
-            }
+            if (!m.frame.breakthrough)
+                continue;
+            const float strength = std::max(0.1f, m.frame.breakthroughStrength);
+            const float side = std::max(1.0f, config_.buoy.breakthroughSideRadii * m.frame.half * 2.0f);
+            uint32_t asymSeed = MoonSeedFor(m.key, uint64_t(now), 0x4153594Du);
+            asymSeed ^= asymSeed << 13;
+            asymSeed ^= asymSeed >> 17;
+            const float asym = (float(asymSeed & 1023u) / 1023.0f * 2.0f - 1.0f) * std::clamp(config_.buoy.breakthroughAsymmetry, 0.0f, 0.8f);
+            sea_.AddSplash(m.along - side, now, MoonSeedFor(m.key, uint64_t(now), 0x4C454654u), strength * (1.0f + asym));
+            sea_.AddSplash(m.along + side, now, MoonSeedFor(m.key, uint64_t(now), 0x52474854u), strength * (1.0f - asym));
+            SpawnBreakthrough(m, now, strength);
         }
         std::erase_if(moons_, [](const Moon& m) { return !m.model.Running(); });
-        if (moons_.empty()) {
-            if (seaStarted_ && seaOutStart_ > 0 && now - seaOutStart_ < config_.buoy.seaFadeOutMs) {
-                const float cap = std::clamp(config_.buoy.seaFadeOutCap, 0.0f, 1.0f);
-                const float t = float(std::clamp((now - seaOutStart_) /
-                                                 std::max(1.0, config_.buoy.seaFadeOutMs), 0.0, 1.0));
-                const float e = t * t * (3.0f - 2.0f * t);
-                const float seaOnlyAlpha = (1.0f - cap) * (1.0f - e);
-                if (seaOnlyAlpha > 0.001f) {
-                    std::vector<ShapeDip> gone{ShapeDip{D2D1::RectF(0, 0, 1, 1), 0}};
-                    gone[0].fade = 1;
-                    overlay_->SetShapes(gone, false);
-                    c.BeginGroup(seaOnlyAlpha, 1.0f, 0, 0);
-                    DrawSea(c, now);
-                    c.EndGroup();
-                    overlay_->StopFramePump();
-                    return;
-                }
-            }
-            stopPending_ = true;
-            return;
-        }
+    }
 
+    bool PaintSeaOnly(Canvas& c, double now)
+    {
+        if (!seaStarted_ || seaOutStart_ <= 0 || now - seaOutStart_ >= config_.buoy.seaFadeOutMs)
+            return false;
+        const float cap = std::clamp(config_.buoy.seaFadeOutCap, 0.0f, 1.0f);
+        const float t = float(std::clamp((now - seaOutStart_) / std::max(1.0, config_.buoy.seaFadeOutMs), 0.0, 1.0));
+        const float e = t * t * (3.0f - 2.0f * t);
+        const float seaOnlyAlpha = (1.0f - cap) * (1.0f - e);
+        if (seaOnlyAlpha <= 0.001f)
+            return false;
+        std::vector<ShapeDip> gone{ShapeDip{D2D1::RectF(0, 0, 1, 1), 0}};
+        gone[0].fade = 1;
+        overlay_->SetShapes(gone, false);
+        c.BeginGroup(seaOnlyAlpha, 1.0f, 0, 0);
+        DrawSea(c, now);
+        c.EndGroup();
+        overlay_->StopFramePump();
+        return true;
+    }
+
+    float TargetSeaAlpha(double now)
+    {
         float seaAlpha = 1.0f;
         if (seaFadeStart_ > 0) {
-            const float t = float(std::clamp((now - seaFadeStart_) /
-                                             std::max(1.0, config_.buoy.seaFadeInMs), 0.0, 1.0));
+            const float t = float(std::clamp((now - seaFadeStart_) / std::max(1.0, config_.buoy.seaFadeInMs), 0.0, 1.0));
             seaAlpha = t * t * (3.0f - 2.0f * t);
         }
         bool anySolid = false;
@@ -804,15 +774,14 @@ private:
                 anySolid = true;
             }
         }
+        const float cap = std::clamp(config_.buoy.seaFadeOutCap, 0.0f, 1.0f);
         if (anySolid) {
             seaOutStart_ = 0;
         } else if (anySink) {
-            const float cap = std::clamp(config_.buoy.seaFadeOutCap, 0.0f, 1.0f);
             if (allSinkComplete) {
                 if (seaOutStart_ <= 0)
                     seaOutStart_ = now;
-                const float t = float(std::clamp((now - seaOutStart_) /
-                                                 std::max(1.0, config_.buoy.seaFadeOutMs), 0.0, 1.0));
+                const float t = float(std::clamp((now - seaOutStart_) / std::max(1.0, config_.buoy.seaFadeOutMs), 0.0, 1.0));
                 const float e = t * t * (3.0f - 2.0f * t);
                 seaAlpha *= (1.0f - cap) * (1.0f - e);
             } else {
@@ -820,33 +789,11 @@ private:
                 seaAlpha *= 1.0f - cap * minSinkProgress;
             }
         }
-        seaAlpha = std::clamp(seaAlpha, 0.0f, 1.0f);
+        return std::clamp(seaAlpha, 0.0f, 1.0f);
+    }
 
-        // The overlay stays glassless. Underwater icon parts are painted before
-        // the sea, attenuated by depth; above-water parts are painted after it.
-        // Foam is part of DrawSea. Breakthrough droplets/bubbles are physical
-        // splash particles, not an independent ripple layer; the sea waves stay
-        // in the same height field.
-        std::vector<ShapeDip> gone{ShapeDip{D2D1::RectF(0, 0, 1, 1), 0}};
-        gone[0].fade = 1;
-        overlay_->SetShapes(gone, false);
-
-        for (auto& m : moons_) {
-            if ((!m.icon.pixels || m.icon.pixels->empty() || m.icon.width <= 0 || m.icon.height <= 0) &&
-                owner_.iconProvider && now >= m.nextIconTry) {
-                m.icon = owner_.iconProvider(m.key, m.iconPx);
-                m.nextIconTry = now + 120.0;
-            }
-            DrawBuoyPart(c, m, false);
-        }
-        if (seaAlpha > 0.001f) {
-            c.BeginGroup(seaAlpha, 1.0f, 0, 0);
-            DrawSea(c, now);
-            c.EndGroup();
-        }
-        for (auto& m : moons_)
-            DrawBuoyPart(c, m, true);
-        DrawSplashParticles(c, now);
+    void SyncInputs()
+    {
         for (auto& m : moons_) {
             if (!config_.clickThrough && m.frame.active && m.frame.clickable) {
                 if (!m.input || !m.input->Visible())
@@ -862,8 +809,50 @@ private:
                 HideInput(m);
             }
         }
+    }
+
+    void Paint(Canvas& c)
+    {
+        if (!visible_)
+            return;
+        const double now = ClockMs();
+        StepMoons(now);
+        if (moons_.empty()) {
+            if (!PaintSeaOnly(c, now))
+                stopPending_ = true;
+            return;
+        }
+
+        const float seaAlpha = TargetSeaAlpha(now);
+
+        // The overlay stays glassless. Underwater icon parts are painted before
+        // the sea, attenuated by depth; above-water parts are painted after it.
+        // Foam is part of DrawSea. Breakthrough droplets/bubbles are physical
+        // splash particles, not an independent ripple layer; the sea waves stay
+        // in the same height field.
+        std::vector<ShapeDip> gone{ShapeDip{D2D1::RectF(0, 0, 1, 1), 0}};
+        gone[0].fade = 1;
+        overlay_->SetShapes(gone, false);
+
+        for (auto& m : moons_) {
+            if ((!m.icon.pixels || m.icon.pixels->empty() || m.icon.width <= 0 || m.icon.height <= 0) && owner_.iconProvider && now >= m.nextIconTry) {
+                m.icon = owner_.iconProvider(m.key, m.iconPx);
+                m.nextIconTry = now + 120.0;
+            }
+            DrawBuoyPart(c, m, false);
+        }
+        if (seaAlpha > 0.001f) {
+            c.BeginGroup(seaAlpha, 1.0f, 0, 0);
+            DrawSea(c, now);
+            c.EndGroup();
+        }
+        for (auto& m : moons_)
+            DrawBuoyPart(c, m, true);
+        DrawSplashParticles(c, now);
+        SyncInputs();
         overlay_->StopFramePump(); // the 60 fps timer owns the next frame
     }
+
     Moonrise& owner_;
     Bar& bar_;
     HINSTANCE instance_ = nullptr;
@@ -897,10 +886,7 @@ private:
 
 Moonrise::Moonrise(HINSTANCE instance) : instance_(instance) {}
 
-Moonrise::~Moonrise()
-{
-    CancelAll();
-}
+Moonrise::~Moonrise() { CancelAll(); }
 
 void Moonrise::SetConfig(const MoonConfig& config)
 {
@@ -945,14 +931,8 @@ void Moonrise::CancelFor(Bar& bar)
     std::erase_if(hosts_, [&](const std::unique_ptr<Host>& h) { return h->OwnerBar() == &bar; });
 }
 
-void Moonrise::CancelAll()
-{
-    hosts_.clear();
-}
+void Moonrise::CancelAll() { hosts_.clear(); }
 
-void Moonrise::OnBarShown(Bar& bar)
-{
-    CancelFor(bar);
-}
+void Moonrise::OnBarShown(Bar& bar) { CancelFor(bar); }
 
 } // namespace atrium

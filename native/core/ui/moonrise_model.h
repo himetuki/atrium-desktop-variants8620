@@ -133,5 +133,3 @@ private:
 uint32_t MoonSeedFor(const std::wstring& key, uint64_t tick, uint32_t salt = 0);
 
 } // namespace atrium
-
-
