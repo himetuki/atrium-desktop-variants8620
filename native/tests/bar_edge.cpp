@@ -171,6 +171,12 @@ TEST(BarEdgeTest, TopmostCoverPolicyPreservesNonMenuWindows)
     EXPECT_FALSE(ShouldIgnoreTopmostCover(L"OverlappedApp", WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW, true, true)) << "non-popup window is not ignored";
 }
 
+TEST(BarEdgeTest, RaiseRateLimitOnlyAppliesToTopmostTargets)
+{
+    EXPECT_FALSE(ShouldRateLimitBarRaise(0));
+    EXPECT_TRUE(ShouldRateLimitBarRaise(WS_EX_TOPMOST));
+}
+
 TEST(BarEdgeTest, BarReserve)
 {
     EXPECT_EQ(BarReservePx(60, 0), 60) << "zero margin reserves only bar height";

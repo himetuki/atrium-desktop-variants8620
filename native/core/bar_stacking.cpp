@@ -58,6 +58,8 @@ bool IgnoredCover(HWND w, bool allowFullscreenRaise = false)
 
 bool AllowRaise(std::map<HWND, std::pair<int, ULONGLONG>>& raises, HWND target)
 {
+    if (target && !ShouldRateLimitBarRaise(GetWindowLongPtrW(target, GWL_EXSTYLE)))
+        return true;
     const ULONGLONG now = GetTickCount64();
     for (auto it = raises.begin(); it != raises.end();)
         it = now - it->second.second > 10000 || !IsWindow(it->first) ? raises.erase(it) : std::next(it);
@@ -451,7 +453,7 @@ void Bar::GuardStacking(const wchar_t* why)
     }
     if (action == TrayAction::Done || top.ignoredCover)
         return;
-    if (!top.cover && !belowTray_ && (GetWindowLongW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 && AllowRaise(raises_, tray ? tray : visual_)) {
+    if (!top.cover && !belowTray_ && (GetWindowLongPtrW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
         Raise();
         return;
     }

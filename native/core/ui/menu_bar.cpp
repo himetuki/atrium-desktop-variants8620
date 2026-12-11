@@ -48,6 +48,8 @@ D2D1_COLOR_F Rgba(uint32_t rgb, float a) { return D2D1::ColorF(rgb, a); }
 
 bool AllowRaise(std::map<HWND, std::pair<int, ULONGLONG>>& raises, HWND target)
 {
+    if (target && (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
+        return true;
     const ULONGLONG now = GetTickCount64();
     for (auto it = raises.begin(); it != raises.end();)
         it = (now - it->second.second > 10000 || !IsWindow(it->first)) ? raises.erase(it) : std::next(it);

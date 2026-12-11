@@ -4,6 +4,7 @@
 
 #include "clock.h"
 #include "render/ui_font.h"
+#include "shell/shell_taskbar.h"
 
 #include <shellscalingapi.h>
 
@@ -527,6 +528,11 @@ void Bar::ApplyLayout(const RelayoutTarget& target, const LayoutMetrics& m)
     if ((shown || appliedVisible_) && (!dragging_ || !EqualRect(&m.win, &applied_) || shown != appliedVisible_))
         PlaceWindows(m.win, shown);
     UpdateAppBar(target.mon, target.mi.rcMonitor, m.reserve);
+    if (shown && !belowTray_ && (GetWindowLongPtrW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+        const bool allowFs = revealed_ || (settings_.autoHide == L"never" && !settings_.barFullscreenHide);
+        if (!ScanAboveVisual(m.win, ShellTaskbar(), allowFs).ignoredCover)
+            Raise();
+    }
     SetRegion(regionExtended_);
     UpdateTooltips();
     Publish();

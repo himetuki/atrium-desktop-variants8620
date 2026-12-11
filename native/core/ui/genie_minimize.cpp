@@ -633,8 +633,12 @@ void GenieMinimize::Minimizing(HWND window)
         // Windows animates it (not held yet): its picture, taken in front, stays for its restore. Others
         // going down (Stage Manager's, Win+D) are not the user's minimize and are not logged.
         const auto meta = window == front_ ? pictureMeta_.find(window) : pictureMeta_.end();
-        if (meta == pictureMeta_.end() || meta->second.higherIntegrity)
+        if (meta == pictureMeta_.end())
             return;
+        if (meta->second.higherIntegrity) { // Windows keeps an elevated app's picture and animation from Atrium (#412)
+            Log(L"genie: %p went down without it (the app runs as administrator)", window);
+            return;
+        }
         meta->second.poured = true;
         const WindowPictureCache::Entry* e = pictureCache_.Find(window, meta->second.key.pid, meta->second.key.creationTime);
         Log(L"genie: %p went down not held (picture %d, same size %d, icon %d, other owner %d)", window, e != nullptr,
