@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <string>
 
 using namespace atrium;
@@ -94,6 +95,33 @@ TEST(Win32PathTest, ProcessImagePathFromSystemPidMatchesModulePath)
     EXPECT_EQ(FoldCase(atrium::ProcessImagePathFromSystemPid(GetCurrentProcessId())), FoldCase(self))
         << "SystemProcessIdInformation translates current PID path to matching DOS ModulePath";
     EXPECT_TRUE(atrium::ProcessImagePathFromSystemPid(0).empty()) << "PID 0 yields empty path";
+}
+
+// An install folder moved behind a junction (#406): both paths resolve to the real file.
+TEST(Win32PathTest, FinalPathFoldedThroughJunction)
+{
+    wchar_t temp[MAX_PATH];
+    ASSERT_GT(GetTempPathW(MAX_PATH, temp), 0u);
+    const std::wstring root = std::wstring(temp) + L"atrium-final-path-" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring real = root + L"\\Real", junction = root + L"\\Junction";
+    ASSERT_TRUE(CreateDirectoryW(root.c_str(), nullptr));
+    ASSERT_TRUE(CreateDirectoryW(real.c_str(), nullptr));
+    const std::wstring exe = real + L"\\Weixin.exe";
+    CloseHandle(CreateFileW(exe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    const std::wstring link = L"cmd /c mklink /J \"" + junction + L"\" \"" + real + L"\" >nul";
+    const bool linked = _wsystem(link.c_str()) == 0;
+
+    EXPECT_EQ(FinalPathFolded(L"C:\\No\\Such\\Folder\\App.EXE"), L"c:\\no\\such\\folder\\app.exe") << "a missing file keeps its folded path";
+    const std::wstring realFinal = FinalPathFolded(exe);
+    EXPECT_TRUE(realFinal.ends_with(L"\\real\\weixin.exe")) << "a real path resolves to itself, folded";
+    if (linked)
+        EXPECT_EQ(FinalPathFolded(junction + L"\\WEIXIN.exe"), realFinal) << "a path through the junction resolves to the real file";
+
+    RemoveDirectoryW(junction.c_str());
+    DeleteFileW(exe.c_str());
+    RemoveDirectoryW(real.c_str());
+    RemoveDirectoryW(root.c_str());
+    EXPECT_TRUE(linked) << "mklink /J created the junction";
 }
 
 } // namespace

@@ -3,8 +3,10 @@
 #include "app_launch.h"
 #include "extras_host.h"
 #include "localization.h"
+#include "log.h"
 #include "settings_server.h"
 #include "shell/app_catalog.h"
+#include "shell/messengers.h"
 #include "shell/shell_launch.h"
 #include "shell/task_model.h"
 #include "shell/tray_model.h"
@@ -103,13 +105,20 @@ bool KeptAppExeMatches(const TrayIcon& icon, const std::wstring& exe)
 // A kept app of the menu bar: to its windows as the bar's icon would (TaskModel's key for it), else started.
 void OpenKeptApp(const PinnedApp& app)
 {
-    const std::wstring key = detail::ResolveTaskPin(app).key;
-    const std::wstring_view baseKey = StripTaskKeyPid(key);
+    const detail::TaskPin pin = detail::ResolveTaskPin(app);
+    const std::wstring_view baseKey = StripTaskKeyPid(pin.key);
     for (const TaskItem& t : g_app.tasks->Snapshot())
-        if ((t.key == key || StripTaskKeyPid(t.key) == baseKey) && !t.windows.empty()) {
+        if ((t.key == pin.key || StripTaskKeyPid(t.key) == baseKey) && !t.windows.empty()) {
             g_app.tasks->Activate(t.key);
             return;
         }
+    // A chat app running in the tray whose icon was not reached: started again, it would open another
+    // account's login window (#406), as the dock's pin knows.
+    if (!pin.exe.empty() && MessengerOfProgram(pin.exe) != Messenger::None && detail::ProcessRuns(pin.exe)) {
+        if (!g_app.tray || !g_app.tray->OpenExisting(pin.exe))
+            Log(L"menubar: %s runs, its tray icon not reached: not started again", FileNameFolded(pin.exe).c_str());
+        return;
+    }
     LaunchRequest req;
     if (!app.path.empty()) {
         req.target = app.path;

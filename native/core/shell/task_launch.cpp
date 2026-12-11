@@ -307,7 +307,8 @@ bool ProcessRuns(const std::wstring& exe)
         if (_wcsicmp(pe.szExeFile, name) != 0)
             continue;
         winrt::handle p(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID));
-        found = p && _wcsicmp(TaskProcessImagePath(p.get()).c_str(), exe.c_str()) == 0;
+        const std::wstring image = p ? TaskProcessImagePath(p.get()) : std::wstring{};
+        found = !image.empty() && (_wcsicmp(image.c_str(), exe.c_str()) == 0 || FinalPathFolded(image) == FinalPathFolded(exe));
     }
     if (snap != INVALID_HANDLE_VALUE)
         CloseHandle(snap);

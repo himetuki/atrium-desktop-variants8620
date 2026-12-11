@@ -122,7 +122,7 @@ ResolveRecordArtworkForPrivilege(bool allowAppIconResolve, DecodeFn&& decodePng,
 
 inline bool IconMatchesTrustedExe(const TrayIcon& icon, const std::wstring& lowerExe)
 {
-    return icon.trustedIdentity && !icon.exe.empty() && FoldCase(icon.exe) == lowerExe;
+    return icon.trustedIdentity && !icon.exe.empty() && (FoldCase(icon.exe) == lowerExe || FinalPathFolded(icon.exe) == FinalPathFolded(lowerExe));
 }
 
 inline const TrayIcon* SelectOpenExistingIcon(const std::vector<TrayIcon>& current, const std::wstring& lowerExe, DWORD preferredPid, bool allowOtherPid = true)

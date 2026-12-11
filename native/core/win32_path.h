@@ -7,8 +7,11 @@
 #include <algorithm>
 #include <cwchar>
 #include <cwctype>
+#include <iterator>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace atrium {
@@ -77,6 +80,39 @@ inline std::wstring FoldCase(const std::wstring& text)
     if (LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, text.data(), int(text.size()), folded.data(), count, nullptr, nullptr, 0) <= 0)
         return text;
     return folded;
+}
+
+// The path a file resolves to through junctions and symbolic links (an install folder moved to another
+// drive behind a junction, #406), case-folded; the folded path itself when it cannot be opened. Each
+// path is resolved once.
+inline std::wstring FinalPathFolded(const std::wstring& path)
+{
+    static std::mutex lock;
+    static std::unordered_map<std::wstring, std::wstring> resolved;
+    std::wstring folded = FoldCase(path);
+    if (folded.empty())
+        return folded;
+    {
+        const std::lock_guard guard(lock);
+        if (const auto it = resolved.find(folded); it != resolved.end())
+            return it->second;
+    }
+    std::wstring result = folded;
+    const HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        wchar_t buffer[MAX_PATH * 2];
+        const DWORD len = GetFinalPathNameByHandleW(file, buffer, DWORD(std::size(buffer)), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        CloseHandle(file);
+        const std::wstring_view finalPath(buffer, len < std::size(buffer) ? len : 0);
+        if (finalPath.starts_with(L"\\\\?\\UNC\\"))
+            result = FoldCase(L"\\\\" + std::wstring(finalPath.substr(8)));
+        else if (finalPath.starts_with(L"\\\\?\\"))
+            result = FoldCase(std::wstring(finalPath.substr(4)));
+    }
+    const std::lock_guard guard(lock);
+    resolved.emplace(std::move(folded), result);
+    return result;
 }
 
 inline std::wstring ExeStemFolded(const std::wstring& path)
