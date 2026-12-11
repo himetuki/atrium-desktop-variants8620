@@ -47,22 +47,6 @@ std::optional<size_t> FindTargetIndex(const std::vector<TrayIcon>& icons, const 
     return found;
 }
 
-struct TrayBitmapEntry {
-    uint64_t version = 0;
-    int px = 0;
-};
-
-struct TrayBitmapCache {
-    std::unordered_map<std::wstring, TrayBitmapEntry> live;
-    std::unordered_map<std::wstring, TrayBitmapEntry> frame;
-};
-
-std::unordered_map<const TrayPanel*, TrayBitmapCache>& TrayBitmaps()
-{
-    static std::unordered_map<const TrayPanel*, TrayBitmapCache> cache;
-    return cache;
-}
-
 } // namespace
 
 std::optional<size_t> TrayPanel::IconIndex(std::wstring_view id)
@@ -92,13 +76,6 @@ TrayPanel::~TrayPanel()
     if (mouseWatcherToken_ > 0) {
         KeyboardHook::Instance().RemoveMouseDownWatcher(mouseWatcherToken_);
         mouseWatcherToken_ = 0;
-    }
-    if (const auto it = TrayBitmaps().find(this); it != TrayBitmaps().end()) {
-        for (const auto& [key, entry] : it->second.live) {
-            (void)entry;
-            surface_.ForgetImage(key);
-        }
-        TrayBitmaps().erase(it);
     }
     EndPopupSession();
     StopMenuFollow();
@@ -160,14 +137,9 @@ void TrayPanel::Close()
         KeyboardHook::Instance().RemoveMouseDownWatcher(mouseWatcherToken_);
         mouseWatcherToken_ = 0;
     }
-    if (const auto it = TrayBitmaps().find(this); it != TrayBitmaps().end()) {
-        for (const auto& [key, entry] : it->second.live) {
-            (void)entry;
-            surface_.ForgetImage(key);
-        }
-        it->second.live.clear();
-        it->second.frame.clear();
-    }
+    for (const auto& kv : bitmaps_)
+        surface_.ForgetImage(kv.first);
+    bitmaps_.clear();
     yieldedTopmost_ = false, hoverSettle_ = false;
     EndPopupSession();
     model_.Hover(nullptr);
@@ -198,17 +170,17 @@ void TrayPanel::Refresh()
     icons_.clear();
     for (size_t i : tray::StableOrder(oldKeys, freshKeys))
         icons_.push_back(std::move(fresh[i]));
-    if (const auto it = TrayBitmaps().find(this); it != TrayBitmaps().end()) {
+    if (!bitmaps_.empty()) {
         std::unordered_set<uint64_t> activeVersions;
         for (const auto& icon : icons_)
             if (icon.image)
                 activeVersions.insert(icon.imageVersion);
-        for (auto bit = it->second.live.begin(); bit != it->second.live.end();) {
-            if (!activeVersions.contains(bit->second.version)) {
-                surface_.ForgetImage(bit->first);
-                bit = it->second.live.erase(bit);
+        for (auto it = bitmaps_.begin(); it != bitmaps_.end();) {
+            if (!activeVersions.contains(it->second)) {
+                surface_.ForgetImage(it->first);
+                it = bitmaps_.erase(it);
             } else {
-                ++bit;
+                ++it;
             }
         }
     }
@@ -386,7 +358,7 @@ float TrayPanel::Hover(Canvas& c, const std::wstring& id, bool on)
     return v;
 }
 
-void TrayPanel::PaintIconCell(Canvas& c, size_t i, float plateR, int iconPx)
+void TrayPanel::PaintIconCell(Canvas& c, size_t i, float plateR, int iconPx, std::unordered_map<std::wstring, uint64_t>& frame)
 {
     const Theme& t = c.theme;
     const TrayIcon& icon = icons_[i];
@@ -412,17 +384,16 @@ void TrayPanel::PaintIconCell(Canvas& c, size_t i, float plateR, int iconPx)
     c.BeginGroup(1, pressed_ == id ? 0.9f : 1 + 0.1f * hv, cx, cy);
     if (icon.image) {
         const float dark = icon.inked ? c.DarkAt(ir) : 0.f, inked = !icon.inked ? 0.f : icon.inkedOnLight ? dark : 1 - dark;
-        auto& frame = TrayBitmaps()[this].frame;
         wchar_t key[64];
         if (inked < 0.999f) {
             swprintf_s(key, L"tray|%llu|normal|%d", icon.imageVersion, iconPx);
             c.Image(key, *icon.image, ir, 1 - inked);
-            frame[key] = {icon.imageVersion, iconPx};
+            frame[key] = icon.imageVersion;
         }
         if (inked > 0.001f) {
             swprintf_s(key, L"tray|%llu|inked|%d", icon.imageVersion, iconPx);
             c.Image(key, *icon.inked, ir, inked);
-            frame[key] = {icon.imageVersion, iconPx};
+            frame[key] = icon.imageVersion;
         }
     } else {
         const std::wstring title = TrayModel::Title(icon.tip);
@@ -471,17 +442,13 @@ void TrayPanel::Paint(Canvas& c)
     }
     const float plateR = std::clamp(radius_ - m - 2, 6.f, 12.f);
     const int iconPx = int(std::lround(kIcon * c.scale));
-    auto& cache = TrayBitmaps()[this];
-    cache.frame.clear();
+    std::unordered_map<std::wstring, uint64_t> frame;
     for (size_t i = 0; i < icons_.size(); ++i)
-        PaintIconCell(c, i, plateR, iconPx);
-    for (const auto& [oldKey, entry] : cache.live) {
-        (void)entry;
-        if (!cache.frame.contains(oldKey))
-            surface_.ForgetImage(oldKey);
-    }
-    cache.live = std::move(cache.frame);
-    cache.frame.clear();
+        PaintIconCell(c, i, plateR, iconPx, frame);
+    for (const auto& kv : bitmaps_)
+        if (!frame.contains(kv.first))
+            surface_.ForgetImage(kv.first);
+    bitmaps_ = std::move(frame);
     PaintFooter(c, w, footTop, divider);
 }
 

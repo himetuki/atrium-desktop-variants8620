@@ -26,15 +26,11 @@
 #include "ui/glass_menu.h"
 #include "ui/surface.h"
 
-#include <condition_variable>
-#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace atrium {
@@ -287,9 +283,8 @@ private:
     void Restage(); // the content changed: tiles slide in again
     void ApplyPendingSyncIfReady();
     void LoadAccount();
-    void TakeAccountResult();
+    void TakeAccountResult(LPARAM l);
     void QueueLocation(const CatalogApp& app);
-    void WorkerLoop();
     float Hover(Canvas& c, const std::wstring& id, bool on); // eased 0..1, per element
 
     Surface surface_;
@@ -368,21 +363,11 @@ private:
     bool powerOpen_ = false;
     int powerSel_ = -1;
     float powerGrow_ = 0, powerV_ = 0; // the card's spring: 0 folded into the corner, 1 open
-    // Account shown on the shelf and background worker for profile + file-location reveals.
-    struct AccountResult {
-        std::wstring name;
-        IconImage avatar;
-    };
+    // Account shown on the shelf.
     std::wstring userName_;
     IconImage avatar_;
     bool private_ = false; // ATRIUM_PRIVACY: no account or network names
     bool accountLoading_ = false, accountLoaded_ = false;
-    std::mutex workerMu_;
-    std::condition_variable workerCv_;
-    bool workerStop_ = false, accountRequested_ = false, accountResultReady_ = false;
-    AccountResult accountResult_;
-    std::deque<CatalogApp> locationJobs_;
-    std::thread worker_;
 };
 
 } // namespace atrium

@@ -58,7 +58,9 @@ bool IgnoredCover(HWND w, bool allowFullscreenRaise = false)
 
 bool AllowRaise(std::map<HWND, std::pair<int, ULONGLONG>>& raises, HWND target)
 {
-    if (target && !ShouldRateLimitBarRaise(GetWindowLongPtrW(target, GWL_EXSTYLE)))
+    // Only competing topmost windows participate in the anti-fight raise cap; a normal window
+    // above the bar means the bar itself lost WS_EX_TOPMOST and must always recover.
+    if (target && (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
         return true;
     const ULONGLONG now = GetTickCount64();
     for (auto it = raises.begin(); it != raises.end();)

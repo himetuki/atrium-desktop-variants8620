@@ -20,8 +20,4 @@ bool IsMeetingShareToolbarBounds(LONG_PTR exStyle, const RECT& bounds, const REC
 // True when an executable stem belongs to a meeting/screen-share app with a floating share toolbar.
 bool IsMeetingShareExeStem(std::wstring_view exeStem);
 
-// Only competing topmost windows participate in the anti-fight raise cap; a normal window
-// above the bar means the bar itself lost WS_EX_TOPMOST and must always recover.
-inline bool ShouldRateLimitBarRaise(LONG_PTR targetExStyle) { return (targetExStyle & WS_EX_TOPMOST) != 0; }
-
 } // namespace atrium

@@ -2,6 +2,7 @@
 
 #include "localization.h"
 #include "log.h"
+#include "posted.h"
 #include "render/capture.h"
 #include "shell/displays.h"
 #include "shell/games.h"
@@ -11,6 +12,7 @@
 #include "shell/tray_model.h"
 
 #include <dwmapi.h>
+#include <objbase.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -99,9 +101,8 @@ MenuBar::~MenuBar()
     HideHoverTip();
     tooltip_.reset();
     StopRadios();
-    StopIconThread();
     weatherSource_.reset();
-    UpdateAppBar(false);
+    appBar_.Release(surface_.Hwnd(), kRemoveRetryTimer, kRemoveRetryMs, true);
 }
 
 void MenuBar::SyncForegroundHooks()
@@ -151,7 +152,7 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
         SyncAppSlots();
     }
     if (on == on_) {
-        if (!on_ && (appBar_ || appBarRemovePending_))
+        if (!on_ && appBar_.Active())
             UpdateAppBar(false);
         if (on && changed) {
             UpdateSources();
@@ -163,9 +164,6 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     }
     on_ = on;
     if (on) {
-        KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
-        appBarRemovePending_ = false;
-        appBarRemoveRetries_ = 0;
         // A full-screen app coming to the front: the bar steps aside (UpdateShown).
         SyncForegroundHooks();
         clock_ = Clock();
@@ -233,80 +231,44 @@ void MenuBar::UpdateSources()
     }
 }
 
-void MenuBar::StopIconThread()
-{
-    iconTargetGen_.fetch_add(1, std::memory_order_release);
-    {
-        std::lock_guard g(iconMutex_);
-        iconShutdown_ = true;
-        iconReq_.reset();
-    }
-    iconCv_.notify_all();
-    if (iconThread_.joinable())
-        iconThread_.join();
-}
-
-void MenuBar::RunIconWorker()
-{
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
-    for (;;) {
-        IconRequest req;
-        {
-            std::unique_lock lk(iconMutex_);
-            iconCv_.wait(lk, [this] { return iconShutdown_ || iconReq_.has_value(); });
-            if (iconShutdown_)
-                break;
-            req = std::move(*iconReq_);
-            iconReq_.reset();
-        }
-        std::vector<IconImage> icons(req.names.size());
-        for (size_t i = 0; i < req.names.size(); ++i) {
-            if (iconTargetGen_.load(std::memory_order_acquire) != req.gen)
-                break;
-            LoadShellImage(req.names[i], req.px, icons[i]);
-        }
-        if (iconTargetGen_.load(std::memory_order_acquire) != req.gen)
-            continue;
-        bool notify = false;
-        {
-            std::lock_guard lk(iconMutex_);
-            if (!iconShutdown_ && !iconReq_.has_value() && iconTargetGen_.load(std::memory_order_acquire) == req.gen) {
-                pendingIconGen_ = req.gen;
-                pendingIcons_ = std::move(icons);
-                notify = (req.hwnd != nullptr);
-            }
-        }
-        if (notify)
-            PostMessageW(req.hwnd, kMsgIcons, WPARAM(req.gen), 0);
-    }
-    winrt::uninit_apartment();
-}
-
 // Read off the UI thread (the shell blocks), at the size the bar shows them on its display.
 void MenuBar::LoadAppIcons()
 {
-    const unsigned gen = iconGen_;
-    iconTargetGen_.store(gen, std::memory_order_release);
-    {
-        std::lock_guard g(iconMutex_);
-        pendingIcons_.clear();
-        pendingIconGen_ = 0;
-        if (apps_.empty()) {
-            iconReq_.reset();
-            return;
-        }
+    const HWND hwnd = surface_.Hwnd();
+    if (apps_.empty() || !hwnd)
+        return;
+    struct IconJob {
+        unsigned gen = 0;
+        HWND hwnd = nullptr;
+        int px = 16;
         std::vector<std::wstring> names;
-        names.reserve(apps_.size());
-        for (const PinnedApp& app : apps_)
-            names.push_back(!app.path.empty() ? app.path : L"shell:AppsFolder\\" + app.aumid);
-        const int px = std::max(16, int(std::lround(16 * scale_)));
-        iconReq_ = IconRequest{gen, surface_.Hwnd(), px, std::move(names)};
-        if (!iconThread_.joinable()) {
-            iconShutdown_ = false;
-            iconThread_ = std::thread([this] { RunIconWorker(); });
+    };
+    auto job = std::make_unique<IconJob>();
+    job->gen = iconGen_;
+    job->hwnd = hwnd;
+    job->px = std::max(16, int(std::lround(16 * scale_)));
+    job->names.reserve(apps_.size());
+    for (const PinnedApp& app : apps_)
+        job->names.push_back(!app.path.empty() ? app.path : L"shell:AppsFolder\\" + app.aumid);
+    auto cb = [](PTP_CALLBACK_INSTANCE, PVOID ctx) {
+        std::unique_ptr<IconJob> req(static_cast<IconJob*>(ctx));
+        if (!IsWindow(req->hwnd))
+            return;
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        auto icons = std::make_unique<std::vector<IconImage>>(req->names.size());
+        for (size_t i = 0; i < req->names.size(); ++i) {
+            if (!IsWindow(req->hwnd))
+                break;
+            LoadShellImage(req->names[i], req->px, (*icons)[i]);
         }
+        if (SUCCEEDED(com))
+            CoUninitialize();
+        if (IsWindow(req->hwnd))
+            PostOwned(req->hwnd, kMsgIcons, WPARAM(req->gen), std::move(icons));
+    };
+    if (TrySubmitThreadpoolCallback(cb, job.get(), nullptr)) {
+        [[maybe_unused]] IconJob* raw = job.release();
     }
-    iconCv_.notify_one();
 }
 
 void MenuBar::StopRadios()
@@ -323,18 +285,18 @@ void MenuBar::RefreshDisplays()
 {
     if (on_)
         Place();
-    else if (appBar_ || appBarRemovePending_)
+    else if (appBar_.Active())
         UpdateAppBar(false);
 }
 
 void MenuBar::OnTaskbarCreated()
 {
     if (!on_) {
-        if (appBar_ || appBarRemovePending_)
+        if (appBar_.Active())
             UpdateAppBar(false);
         return;
     }
-    appBarNeedsReRegister_ = true;
+    appBar_.MarkNeedsReRegister();
     Place(true);
 }
 
@@ -436,7 +398,7 @@ void MenuBar::Place(bool reRegister)
     }
     const bool monitorChanged = prevMonitor != nullptr && prevMonitor != monitor_;
     if (monitorChanged) {
-        if (appBar_ || appBarEverAttempted_)
+        if (appBar_.Active())
             UpdateAppBar(false);
         steppedAside_ = revealed_ = false;
         edgeDwell_.Reset();
@@ -649,102 +611,22 @@ void MenuBar::GuardStacking()
 // The strip at the top of the screen is the bar's: maximized windows end below it.
 void MenuBar::UpdateAppBar(bool on, bool reRegister)
 {
-    APPBARDATA abd{sizeof(abd)};
-    abd.hWnd = surface_.Hwnd();
-    if (!abd.hWnd)
+    const HWND hwnd = surface_.Hwnd();
+    if (!hwnd)
         return;
-    UINT_PTR out = 0;
-    HWND currentTray = ShellTaskbar();
-    DWORD currentPid = 0;
-    if (currentTray)
-        GetWindowThreadProcessId(currentTray, &currentPid);
     if (!on) {
-        if (appBar_ || appBarRemovePending_ || appBarEverAttempted_) {
-            const bool removed = TryAppBarMessage(ABM_REMOVE, abd, out);
-            if (ConfirmMenuBarAppBarRemoval(removed, out, currentTray, currentPid, appBarShellTray_, appBarShellPid_)) {
-                appBar_ = false;
-                appBarRemovePending_ = false;
-                appBarNeedsReRegister_ = false;
-                appBarEverAttempted_ = false;
-                appBarRemoveRetries_ = 0;
-                appBarShellTray_ = nullptr;
-                appBarShellPid_ = 0;
-                KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
-            } else {
-                ++appBarRemoveRetries_;
-                if (appBar_ || appBarRemoveRetries_ < kMaxRemoveRetries) {
-                    appBarRemovePending_ = true;
-                    SetTimer(surface_.Hwnd(), kRemoveRetryTimer, kRemoveRetryMs, nullptr);
-                } else {
-                    appBarRemovePending_ = false;
-                    appBarEverAttempted_ = false;
-                    appBarRemoveRetries_ = 0;
-                    KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
-                }
-            }
-        } else {
-            appBarNeedsReRegister_ = false;
-            appBarRemoveRetries_ = 0;
-            appBarShellTray_ = nullptr;
-            appBarShellPid_ = 0;
-            KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
-        }
+        appBar_.Release(hwnd, kRemoveRetryTimer, kRemoveRetryMs);
         return;
     }
     if (!on_)
         return;
-    KillTimer(surface_.Hwnd(), kRemoveRetryTimer);
-    appBarRemovePending_ = false;
-    appBarRemoveRetries_ = 0;
-    const bool sameConfirmedShell =
-        appBar_ && appBarShellTray_ != nullptr && currentTray == appBarShellTray_ && currentPid != 0 && currentPid == appBarShellPid_;
-    if (!sameConfirmedShell || reRegister || appBarNeedsReRegister_) {
-        abd.uCallbackMessage = AppBarNotice();
-        appBarEverAttempted_ = true;
-        if (!TryAppBarMessage(ABM_NEW, abd, out)) {
-            appBarNeedsReRegister_ = true;
-            return;
-        }
-        if (out == 0 && !sameConfirmedShell && currentTray != nullptr) {
-            UINT_PTR removeOut = 0;
-            TryAppBarMessage(ABM_REMOVE, abd, removeOut);
-            abd.uCallbackMessage = AppBarNotice();
-            out = 0;
-            if (!TryAppBarMessage(ABM_NEW, abd, out)) {
-                appBarNeedsReRegister_ = true;
-                return;
-            }
-        }
-        if (out != 0) {
-            appBar_ = true;
-            appBarNeedsReRegister_ = false;
-            appBarShellTray_ = currentTray;
-            appBarShellPid_ = currentPid;
-        } else if (sameConfirmedShell) {
-            appBarNeedsReRegister_ = false;
-        } else {
-            appBar_ = false;
-            appBarShellTray_ = nullptr;
-            appBarShellPid_ = 0;
-            appBarNeedsReRegister_ = true;
-            return;
-        }
-    }
-    const LONG h = rect_.bottom - rect_.top;
-    abd.uEdge = ABE_TOP;
-    abd.rc = rect_;
-    if (!TryAppBarMessage(ABM_QUERYPOS, abd, out)) {
-        appBarNeedsReRegister_ = true;
-        return;
-    }
-    abd.rc.bottom = abd.rc.top + h;
-    if (!TryAppBarMessage(ABM_SETPOS, abd, out)) {
-        appBarNeedsReRegister_ = true;
-        return;
-    }
-    if (!EqualRect(&abd.rc, &rect_))
-        Log(L"menubar: app bar granted (%ld,%ld,%ld,%ld), wanted (%ld,%ld,%ld,%ld)", abd.rc.left, abd.rc.top, abd.rc.right, abd.rc.bottom, rect_.left,
+    const AppBarReserveResult res =
+        appBar_.Reserve(hwnd, AppBarNotice(), kRemoveRetryTimer, monitor_, BarEdge::Top, rect_, int(rect_.bottom - rect_.top), reRegister);
+    if (res.ok && !res.exact) {
+        const RECT granted = appBar_.Rect();
+        Log(L"menubar: app bar granted (%ld,%ld,%ld,%ld), wanted (%ld,%ld,%ld,%ld)", granted.left, granted.top, granted.right, granted.bottom, rect_.left,
             rect_.top, rect_.right, rect_.bottom);
+    }
 }
 
 void MenuBar::ScheduleClockTimer()
@@ -761,17 +643,14 @@ void MenuBar::ScheduleClockTimer()
 bool MenuBar::HandleAppBarNotice(WPARAM w)
 {
     if (w == ABN_POSCHANGED) {
-        switch (DecideMenuBarPosChanged(on_, appBar_)) {
-        case MenuBarPosChangedAction::RemoveAppBar:
-            appBarRemovePending_ = true;
-            appBarRemoveRetries_ = 0;
+        if (!on_) {
+            // Explorer sending ABN_POSCHANGED means it still holds surface_.Hwnd().
+            appBar_.ArmRemove();
             UpdateAppBar(false);
-            break;
-        case MenuBarPosChangedAction::RePlace:
+        } else {
+            appBar_.InvalidatePos();
             Place();
             GuardStacking();
-            break;
-        case MenuBarPosChangedAction::Ignore: break;
         }
     } else if (w == ABN_FULLSCREENAPP) {
         UpdateShown();
@@ -786,18 +665,9 @@ bool MenuBar::HandleStateMessage(UINT m, WPARAM w, LPARAM l)
         return true;
     }
     if (m == kMsgIcons) {
-        std::vector<IconImage> icons;
-        unsigned fetchedGen = 0;
-        {
-            std::lock_guard g(iconMutex_);
-            fetchedGen = pendingIconGen_;
-            if (fetchedGen == iconGen_ && w == iconGen_)
-                icons = std::move(pendingIcons_);
-            else if (fetchedGen == w)
-                pendingIcons_.clear();
-        }
-        if (!icons.empty() && w == iconGen_ && fetchedGen == iconGen_ && icons.size() == apps_.size()) {
-            appIcons_ = std::move(icons);
+        auto icons = TakePosted<std::vector<IconImage>>(l);
+        if (icons && w == iconGen_ && icons->size() == apps_.size()) {
+            appIcons_ = std::move(*icons);
             ForgetAppBitmaps();
             if (on_)
                 surface_.Invalidate();
@@ -883,12 +753,7 @@ bool MenuBar::TimerMessage(WPARAM w)
     if (w == kStackTimer) {
         if (!on_)
             return true;
-        HWND tray = ShellTaskbar();
-        DWORD pid = 0;
-        if (tray)
-            GetWindowThreadProcessId(tray, &pid);
-        const bool shellChanged = appBar_ && tray && (tray != appBarShellTray_ || pid != appBarShellPid_);
-        if (monitor_ && (appBarNeedsReRegister_ || shellChanged))
+        if (monitor_ && appBar_.NeedsRefresh())
             UpdateAppBar(true, true);
         UpdateShown();
         GuardStacking();
@@ -905,7 +770,7 @@ bool MenuBar::TimerMessage(WPARAM w)
         return true;
     }
     if (w == kRemoveRetryTimer) {
-        if (!on_ && (appBar_ || appBarRemovePending_))
+        if (!on_ && appBar_.Active())
             UpdateAppBar(false);
         else
             KillTimer(surface_.Hwnd(), kRemoveRetryTimer);

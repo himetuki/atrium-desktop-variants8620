@@ -237,10 +237,8 @@ IDWriteTextFormat* Canvas::Format(float px, DWRITE_FONT_WEIGHT w, bool glyph, in
     if (!s_.dwrite_)
         return nullptr;
     const auto key = std::make_tuple(int(std::lround(px * 8)), int(w), glyph, align, wrap);
-    if (const auto it = s_.formats_.find(key); it != s_.formats_.end() && it->second.format) {
-        it->second.lastUsed = ++s_.formatUseSeq_;
-        return it->second.format.get();
-    }
+    if (const auto it = s_.formats_.find(key); it != s_.formats_.end() && it->second)
+        return it->second.get();
     winrt::com_ptr<IDWriteTextFormat> f;
     if (glyph)
         s_.dwrite_->CreateTextFormat(IconFontFamily(), nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"", f.put());
@@ -257,13 +255,8 @@ IDWriteTextFormat* Canvas::Format(float px, DWRITE_FONT_WEIGHT w, bool glyph, in
         s_.dwrite_->CreateEllipsisTrimmingSign(f.get(), ellipsis.put());
         f->SetTrimming(&trim, ellipsis.get());
     }
-    if (s_.formats_.size() >= Surface::kMaxFormatCount) {
-        const auto victim = std::ranges::min_element(s_.formats_, [](const auto& a, const auto& b) { return a.second.lastUsed < b.second.lastUsed; });
-        if (victim != s_.formats_.end())
-            s_.formats_.erase(victim);
-    }
     auto* raw = f.get();
-    s_.formats_.emplace(key, Surface::CachedFormat{std::move(f), ++s_.formatUseSeq_});
+    s_.formats_.emplace(key, std::move(f));
     return raw;
 }
 

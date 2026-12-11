@@ -26,6 +26,7 @@
 #include "shell/displays.h"
 #include "shell/taskbar_audio.h"
 #include "taskbar_volume_gesture.h"
+#include "ui/menu_bar_appbar.h"
 #include "ui/touch_gestures.h"
 
 #include <windows.h>
@@ -74,11 +75,6 @@ inline bool AreBarItemListsVisuallyEqual(const std::vector<TaskItem>& a, const s
         return lhs.key == rhs.key && lhs.windows.empty() == rhs.windows.empty() && lhs.active == rhs.active && lhs.attention == rhs.attention &&
                lhs.badge == rhs.badge && lhs.iconVersion == rhs.iconVersion;
     });
-}
-
-inline UINT ChooseNearWatchIntervalMs(bool available, bool changed, bool moved, bool closeToBar, UINT activeMs, UINT idleMs)
-{
-    return (available && (changed || (moved && closeToBar))) ? activeMs : idleMs;
 }
 
 inline constexpr wchar_t kClockKey[] = L"#clock", kStartKey[] = L"#start", kNotifyKey[] = L"#notify", kTrayKey[] = L"#tray", kImeKey[] = L"#ime",
@@ -376,18 +372,7 @@ private:
     HWND visual_ = nullptr;
     HWND input_ = nullptr;
     void UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve, bool reRegister = false);
-    void ReleaseAppBar(HWND currentTray, DWORD currentPid);
-    bool EnsureAppBarRegistered(HWND currentTray, DWORD currentPid, bool sameConfirmedShell, bool reRegister);
-    bool appBar_ = false;          // registered as an app bar (always shown: the screen strip is the bar's)
-    bool appBarNeedsReRegister_ = false;
-    bool appBarRemovePending_ = false;
-    HWND appBarShellTray_ = nullptr;
-    DWORD appBarShellPid_ = 0;
-    int appBarReserved_ = 0;       // px kept on appBarEdge_ of appBarMonitor_
-    HMONITOR appBarMonitor_ = nullptr;
-    BarEdge appBarEdge_ = BarEdge::Bottom;
-    RECT appBarRect_{};
-    RECT appBarWant_{};
+    AppBarStrip appBar_;
     BarEdge edge_ = BarEdge::Bottom;
     std::unique_ptr<Surface> tooltip_;
     std::wstring tooltipText_;
@@ -504,7 +489,6 @@ private:
     std::atomic<ULONGLONG> renderBeat_{0};    // the render thread's latest pass (GetTickCount64), 0 while it rests
     bool renderHangReported_ = false;
     CapturePolicy capturePolicy_;
-    std::thread renderDumpThread_;
     std::thread render_;
 };
 

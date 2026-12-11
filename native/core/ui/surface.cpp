@@ -420,7 +420,7 @@ bool Surface::HandleFrameMessage(UINT m, WPARAM w)
         }
         return true;
     case WM_GLASS_READY:
-        if (AcceptGlassReadyMessage(glassReady_, visible_, hiding_, unsigned(w), glassShown_)) {
+        if (!glassReady_ && (visible_ || hiding_) && w != 0 && unsigned(w) == glassShown_) {
             glassReady_ = true;
             KillTimer(hwnd_, kGlassWaitTimer);
             if (visible_) {
@@ -813,7 +813,7 @@ void Surface::RecoverDevice()
 
 void Surface::SetupCanvasInk(Canvas& c)
 {
-    c.panel = ShouldUsePlainPanel(g_host != nullptr, glassReady_, c.now, shownMs_, kGlassWaitMs);
+    c.panel = !g_host || (!glassReady_ && (c.now - shownMs_) > kGlassWaitMs);
     if (c.panel) {
         c.theme = Theme::Panel();
         c.inkDark = c.theme.light ? 1.f : 0.f;

@@ -31,10 +31,6 @@ namespace atrium {
 class MediaSessionWatcher;
 struct WidgetStackPlan;
 
-inline bool ShouldBlockWidgetSysCommand(WPARAM wp, bool shouldStayVisible) { return shouldStayVisible && (wp & 0xFFF0) == SC_MINIMIZE; }
-
-inline bool ShouldStripWidgetHideFlag(UINT flags, bool shouldStayVisible) { return shouldStayVisible && (flags & SWP_HIDEWINDOW) != 0; }
-
 struct WidgetLocationConfig {
     bool manual = false;
     std::wstring country;

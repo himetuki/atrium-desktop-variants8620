@@ -35,17 +35,6 @@
 
 namespace atrium {
 
-// Pure glass-readiness state predicates (tested in panel_fixes).
-inline bool AcceptGlassReadyMessage(bool glassReady, bool visible, bool hiding, unsigned msgShown, unsigned activeShown)
-{
-    return !glassReady && (visible || hiding) && msgShown != 0 && msgShown == activeShown;
-}
-
-inline bool ShouldUsePlainPanel(bool hasHost, bool glassReady, double nowMs, double shownMs, double waitMs)
-{
-    return !hasHost || (!glassReady && (nowMs - shownMs) > waitMs);
-}
-
 // A piece of glass in a popup: content coordinates, DIP.
 struct ShapeDip {
     D2D1_RECT_F rect;
@@ -345,18 +334,12 @@ private:
     float roundedMaskRadius_ = 0;
     static constexpr size_t kMaxBitmapBytes = 24ULL * 1024 * 1024;
     static constexpr size_t kMaxBitmapCount = 256;
-    static constexpr size_t kMaxFormatCount = 64;
-    struct CachedFormat {
-        winrt::com_ptr<IDWriteTextFormat> format;
-        uint64_t lastUsed = 0;
-    };
     struct CachedBitmap {
         winrt::com_ptr<ID2D1Bitmap> bitmap;
         size_t bytes = 0;
         uint64_t lastUsed = 0;
     };
-    std::map<std::tuple<int, int, bool, int, bool>, CachedFormat> formats_;
-    uint64_t formatUseSeq_ = 0;
+    std::map<std::tuple<int, int, bool, int, bool>, winrt::com_ptr<IDWriteTextFormat>> formats_;
     std::map<std::wstring, CachedBitmap> bitmaps_;
     size_t bitmapBytes_ = 0;
     uint64_t bitmapUseSeq_ = 0;

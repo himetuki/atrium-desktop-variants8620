@@ -165,7 +165,7 @@ bool DesktopWidgets::OnWindowPosChanging(Widget& w, WINDOWPOS* pos)
 {
     if (!pos)
         return false;
-    if (ShouldStripWidgetHideFlag(pos->flags, ShouldStayVisible(w))) {
+    if (ShouldStayVisible(w) && (pos->flags & SWP_HIDEWINDOW) != 0) {
         pos->flags &= ~SWP_HIDEWINDOW;
         if (!restackPosted_) {
             restackPosted_ = true;
@@ -522,7 +522,7 @@ bool DesktopWidgets::Message(Widget& w, UINT m, WPARAM wp, LPARAM lp, LRESULT& r
     switch (m) {
     case WM_MOUSEACTIVATE: r = MouseActivate(w, lp); return true;
     case WM_SYSCOMMAND:
-        if (ShouldBlockWidgetSysCommand(wp, ShouldStayVisible(w))) {
+        if (ShouldStayVisible(w) && (wp & 0xFFF0) == SC_MINIMIZE) {
             if (!restackPosted_) {
                 restackPosted_ = true;
                 PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0);

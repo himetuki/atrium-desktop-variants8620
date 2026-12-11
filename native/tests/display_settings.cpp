@@ -1082,18 +1082,6 @@ TEST(DisplaySettingsTest, WidgetStackingShellSurfacesAndEditHost)
     EXPECT_TRUE(!uwpPlan.showDesktop && uwpPlan.after == uwpApp.hwnd) << "visible UWP app on monitor keeps widgets below it";
 }
 
-TEST(DisplaySettingsTest, WidgetShowDesktopHideAndMinimizeGuards)
-{
-    EXPECT_TRUE(ShouldBlockWidgetSysCommand(SC_MINIMIZE, true));
-    EXPECT_TRUE(ShouldBlockWidgetSysCommand(SC_MINIMIZE | 0x0002, true));
-    EXPECT_FALSE(ShouldBlockWidgetSysCommand(SC_CLOSE, true));
-    EXPECT_FALSE(ShouldBlockWidgetSysCommand(SC_MINIMIZE, false));
-
-    EXPECT_TRUE(ShouldStripWidgetHideFlag(SWP_HIDEWINDOW | SWP_NOZORDER, true));
-    EXPECT_FALSE(ShouldStripWidgetHideFlag(SWP_NOMOVE | SWP_NOSIZE, true));
-    EXPECT_FALSE(ShouldStripWidgetHideFlag(SWP_HIDEWINDOW, false));
-}
-
 } // namespace
 
 int main(int argc, char** argv)

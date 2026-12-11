@@ -305,7 +305,7 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     const int margin = Px(st.margin, s);
     // "Always shown": the bar keeps its strip of the screen as an app bar.
     m.reserve = visible_ && st.bar && st.autoHide == L"never" && st.barReserve ? BarReservePx(m.barH, margin) : 0;
-    const int ownReserve = appBar_ && appBarMonitor_ == target.mon && appBarEdge_ == target.edge ? appBarReserved_ : 0;
+    const int ownReserve = appBar_.ReservedOn(target.mon, target.edge);
     m.win = PlaceBarWindow({target.edge, target.mi.rcMonitor, target.mi.rcWork, m.winW, m.winH, m.barH, margin, m.insetTop, st.hideTaskbar, ownReserve});
     return m;
 }

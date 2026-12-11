@@ -450,12 +450,13 @@ void TrayPanel::HandleSettleTimer()
     const ULONGLONG now = GetTickCount64();
     const ULONGLONG doubleClickMs = GetDoubleClickTime();
     const ULONGLONG elapsed = lastClick_ && now >= lastWhen_ ? now - lastWhen_ : doubleClickMs;
-    switch (DecideTraySettle(sessionMode_ != SessionMode::None, fg == surface_.Hwnd(), fg && IsShellTrayClass(cls), lastClick_.has_value(), elapsed,
-                             doubleClickMs)) {
-    case TraySettleAction::KeepOpen: break;
-    case TraySettleAction::Defer: SetTimer(surface_.Hwnd(), kSettleTimer, kSettleMs, nullptr); break;
-    case TraySettleAction::Close: Close(); break;
+    if (sessionMode_ != SessionMode::None || fg == surface_.Hwnd())
+        return;
+    if (fg && IsShellTrayClass(cls) && lastClick_ && elapsed < doubleClickMs) {
+        SetTimer(surface_.Hwnd(), kSettleTimer, kSettleMs, nullptr);
+        return;
     }
+    Close();
 }
 
 void TrayPanel::OnOutsideMouseDown(LPARAM l)
