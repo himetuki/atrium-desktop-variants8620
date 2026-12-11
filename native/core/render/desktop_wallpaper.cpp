@@ -294,20 +294,6 @@ void DesktopBackdrop::StopWallpaper()
     retired_.push_back(std::move(wallpaper_));
 }
 
-std::unique_ptr<DesktopBackdrop::Picture> DesktopBackdrop::ComposeWallpaper(const Wallpaper& work, std::wstring& composed, bool& composedOnce)
-{
-    winrt::com_ptr<IDesktopWallpaper> dw;
-    winrt::com_ptr<IWICImagingFactory> wic;
-    if (FAILED(CoCreateInstance(CLSID_DesktopWallpaper, nullptr, CLSCTX_ALL, IID_PPV_ARGS(dw.put()))) ||
-        FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put()))))
-        return nullptr;
-    auto pic = std::make_unique<Picture>();
-    bool dwFailed = false;
-    if (!ComposeWallpaperData(dw.get(), wic.get(), work.stop, composed, composedOnce, pic->width, pic->height, pic->origin, pic->pixels, dwFailed))
-        return nullptr;
-    return pic;
-}
-
 void DesktopBackdrop::WallpaperLoop(Wallpaper& work)
 {
     SetThreadDescription(GetCurrentThread(), L"Atrium wallpaper");

@@ -35,60 +35,6 @@ bool HasValidImageBytes(const IconImage& image)
     return image.ByteSize() >= rowBytes * static_cast<size_t>(image.height);
 }
 
-bool BuildGenieVertices(const GenieMeshInput& in, std::vector<GenieVertex>& vertices)
-{
-    vertices.clear();
-    const int64_t surfW = static_cast<int64_t>(in.surfaceBounds.right) - in.surfaceBounds.left;
-    const int64_t surfH = static_cast<int64_t>(in.surfaceBounds.bottom) - in.surfaceBounds.top;
-    if (!std::isfinite(in.t) || in.texWidth <= 0 || in.texHeight <= 0 || in.picWidth <= 0 || in.picHeight <= 0 || in.padPx < 0 || surfW <= 0 || surfH <= 0 ||
-        in.fromRect.right <= in.fromRect.left || in.fromRect.bottom <= in.fromRect.top)
-        return false;
-
-    const float t = std::clamp(in.t, 0.0f, 1.0f);
-    const int cols = std::clamp(in.cols, 1, 128);
-    const int rows = std::clamp(in.rows, 1, 256);
-    const detail::GenieRowSlices slices = detail::ComputeGenieRows(in, t, rows);
-    if (!slices.valid)
-        return false;
-
-    const float uMin = std::clamp(static_cast<float>(in.padPx) / static_cast<float>(in.texWidth), 0.0f, 1.0f);
-    const float uMax = std::clamp(static_cast<float>(in.padPx + in.picWidth) / static_cast<float>(in.texWidth), uMin, 1.0f);
-    const float vMin = std::clamp(static_cast<float>(in.padPx) / static_cast<float>(in.texHeight), 0.0f, 1.0f);
-    const float vMax = std::clamp(static_cast<float>(in.padPx + in.picHeight) / static_cast<float>(in.texHeight), vMin, 1.0f);
-    const float surfLeft = static_cast<float>(in.surfaceBounds.left);
-    const float surfTop = static_cast<float>(in.surfaceBounds.top);
-    const float invSurfW = 1.0f / static_cast<float>(surfW);
-    const float invSurfH = 1.0f / static_cast<float>(surfH);
-
-    const size_t stride = static_cast<size_t>(cols) + 1;
-    vertices.reserve((static_cast<size_t>(rows) + 1) * stride);
-    for (int r = 0; r <= rows; ++r) {
-        const float v = static_cast<float>(r) / static_cast<float>(rows);
-        const float a = slices.a[static_cast<size_t>(r)];
-        const float lo = slices.lo[static_cast<size_t>(r)];
-        const float hi = slices.hi[static_cast<size_t>(r)];
-        const float clipSignedPx = slices.aEnd - a;
-        for (int c = 0; c <= cols; ++c) {
-            const float w = static_cast<float>(c) / static_cast<float>(cols);
-            const float b = GenieLerp(lo, hi, w);
-            const float sx = slices.vertical ? b : slices.sign * a;
-            const float sy = slices.vertical ? slices.sign * a : b;
-            const float edgeU = slices.vertical ? w : (slices.sign > 0.0f ? v : 1.0f - v);
-            const float edgeV = slices.vertical ? (slices.sign > 0.0f ? v : 1.0f - v) : w;
-            GenieVertex vtx;
-            vtx.x = 2.0f * (sx - surfLeft) * invSurfW - 1.0f;
-            vtx.y = 1.0f - 2.0f * (sy - surfTop) * invSurfH;
-            vtx.u = GenieLerp(uMin, uMax, edgeU);
-            vtx.v = GenieLerp(vMin, vMax, edgeV);
-            vtx.edgeU = edgeU;
-            vtx.edgeV = edgeV;
-            vtx.clipSignedPx = clipSignedPx;
-            vertices.push_back(vtx);
-        }
-    }
-    return !vertices.empty();
-}
-
 } // namespace
 
 GenieRenderer::GenieRenderer(Gpu gpu) : gpu_(std::move(gpu)) {}
@@ -503,7 +449,7 @@ bool GenieRenderer::DrawFlight(const GenieFlightDraw& f, const GenieFlightEval& 
     in.inferDirection = f.inferDirection;
 
     thread_local std::vector<GenieVertex> vertices;
-    if (!BuildGenieVertices(in, vertices))
+    if (!FillGenieVertices(in, vertices))
         return true;
 
     ID3D11ShaderResourceView* srv = LookupOrUploadTexture(f.pictureId, *f.image);

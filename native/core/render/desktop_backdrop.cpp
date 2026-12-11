@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <unordered_map>
 
 namespace wgc = winrt::Windows::Graphics::Capture;
@@ -143,6 +144,47 @@ void CloseWgcObjects(wgc::GraphicsCaptureItem& item, wgc::Direct3D11CaptureFrame
     item = nullptr;
 }
 
+bool SubmitThreadpoolTask(std::function<void()> task)
+{
+    static std::mutex lock;
+    static std::unordered_map<void*, std::shared_ptr<std::function<void()>>> jobs;
+    auto job = std::make_shared<std::function<void()>>(std::move(task));
+    {
+        std::lock_guard g(lock);
+        jobs.emplace(job.get(), job);
+    }
+    auto callback = [](PTP_CALLBACK_INSTANCE, PVOID ctx) {
+        std::shared_ptr<std::function<void()>> local;
+        {
+            std::lock_guard g(lock);
+            if (auto it = jobs.find(ctx); it != jobs.end()) {
+                local = std::move(it->second);
+                jobs.erase(it);
+            }
+        }
+        if (local)
+            (*local)();
+    };
+    if (!TrySubmitThreadpoolCallback(callback, job.get(), nullptr)) {
+        std::lock_guard g(lock);
+        jobs.erase(job.get());
+        return false;
+    }
+    return true;
+}
+
+void RetireCaptureObjects(wgc::GraphicsCaptureItem item, wgc::Direct3D11CaptureFramePool pool, wgc::GraphicsCaptureSession session)
+{
+    if (!item && !pool && !session)
+        return;
+    if (!SubmitThreadpoolTask([item, pool, session]() mutable {
+            ApartmentGuard apartment;
+            CloseWgcObjects(item, pool, session);
+        })) {
+        CloseWgcObjects(item, pool, session);
+    }
+}
+
 } // namespace
 
 DesktopBackdrop::DesktopBackdrop(const Gpu& gpu, HANDLE frameEvent) : gpu_(gpu), frameEvent_(frameEvent)
@@ -158,32 +200,17 @@ DesktopBackdrop::~DesktopBackdrop()
     StopCapture();
     StopWallpaper();
     std::vector<HANDLE> pending;
-    pending.reserve(retired_.size() + retiredStarting_.size() + retiredCleanups_.size());
     for (const auto& r : retired_) {
         if (r->stop)
             SetEvent(r->stop);
         if (r->done && pending.size() < MAXIMUM_WAIT_OBJECTS)
             pending.push_back(r->done);
     }
-    for (const auto& r : retiredStarting_) {
-        r->stop.store(true, std::memory_order_release);
-        {
-            std::lock_guard g(r->lock);
-            r->abandoned = true;
-        }
-        if (r->doneEvent && pending.size() < MAXIMUM_WAIT_OBJECTS)
-            pending.push_back(r->doneEvent);
-    }
-    for (const auto& cleanup : retiredCleanups_)
-        if (cleanup && cleanup->DoneEvent() && pending.size() < MAXIMUM_WAIT_OBJECTS)
-            pending.push_back(cleanup->DoneEvent());
-    WaitBoundedHandles(pending, 250);
-    // Bounded wait above prevents blocking render/shutdown if Windows hangs in #66 or Explorer.
-    // Threadpool callbacks still retain their own shared_ptr until completion.
+    if (!pending.empty())
+        WaitForMultipleObjects(static_cast<DWORD>(pending.size()), pending.data(), TRUE, 250);
+    // Bounded wait avoids blocking shutdown if Explorer hangs; threadpool callbacks keep their own shared_ptr.
     ReclaimRetired();
     retired_.clear();
-    retiredStarting_.clear();
-    retiredCleanups_.clear();
 }
 
 void DesktopBackdrop::SetPaused(bool paused)
@@ -310,7 +337,7 @@ DesktopBackdrop::ClosedState::~ClosedState()
         CloseHandle(wake);
 }
 
-DesktopBackdrop::Starting::Starting(HANDLE frameEvent) : doneEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+DesktopBackdrop::Starting::Starting(HANDLE frameEvent)
 {
     if (frameEvent)
         DuplicateHandle(GetCurrentProcess(), frameEvent, GetCurrentProcess(), &wake, 0, FALSE, DUPLICATE_SAME_ACCESS);
@@ -320,8 +347,6 @@ DesktopBackdrop::Starting::~Starting()
 {
     if (wake)
         CloseHandle(wake);
-    if (doneEvent)
-        CloseHandle(doneEvent);
 }
 
 void DesktopBackdrop::CheckCaptureTarget()
@@ -396,41 +421,8 @@ void DesktopBackdrop::RunCaptureStart(const std::shared_ptr<Starting>& start, co
         start->done = true;
     }
     CloseWgcObjects(closeItem, closePool, closeSession);
-    start->finished.store(true, std::memory_order_release);
-    if (start->doneEvent)
-        SetEvent(start->doneEvent);
     if (start->wake)
         SetEvent(start->wake); // the render thread looks again
-}
-
-bool DesktopBackdrop::SubmitCaptureStart(const std::shared_ptr<Starting>& start, const wgd::Direct3D11::IDirect3DDevice& device)
-{
-    auto startSlot = AsyncWorkSlot::Create();
-    if (!startSlot)
-        return false;
-    startSlot->Retire([start, device] { RunCaptureStart(start, device); });
-    return true;
-}
-
-void DesktopBackdrop::RetireCaptureObjects(std::shared_ptr<AsyncWorkSlot> slot, wgc::GraphicsCaptureItem item, wgc::Direct3D11CaptureFramePool pool,
-                                           wgc::GraphicsCaptureSession session)
-{
-    if (!item && !pool && !session)
-        return;
-    if (!slot)
-        slot = AsyncWorkSlot::Create();
-    if (!slot) {
-        CloseWgcObjects(item, pool, session);
-        return;
-    }
-    auto sharedItem = std::make_shared<wgc::GraphicsCaptureItem>(std::move(item));
-    auto sharedPool = std::make_shared<wgc::Direct3D11CaptureFramePool>(std::move(pool));
-    auto sharedSession = std::make_shared<wgc::GraphicsCaptureSession>(std::move(session));
-    slot->Retire([sharedItem, sharedPool, sharedSession] {
-        ApartmentGuard apartment;
-        CloseWgcObjects(*sharedItem, *sharedPool, *sharedSession);
-    });
-    retiredCleanups_.push_back(std::move(slot));
 }
 
 bool DesktopBackdrop::StartCapture()
@@ -444,16 +436,10 @@ bool DesktopBackdrop::StartCapture()
             retryMs_ = now + kRetryMs;
             return false;
         }
-        auto retirement = AsyncWorkSlot::Create();
-        if (!retirement) {
-            retryMs_ = now + kRetryMs;
-            return false;
-        }
         auto start = std::make_shared<Starting>(frameEvent_);
         start->desktop = target.hwnd;
         start->isProgman = target.isProgman;
-        start->retirement = std::move(retirement);
-        if (!SubmitCaptureStart(start, device_)) {
+        if (!SubmitThreadpoolTask([start, device = device_] { RunCaptureStart(start, device); })) {
             retryMs_ = now + kRetryMs;
             return false;
         }
@@ -476,8 +462,6 @@ bool DesktopBackdrop::StartCapture()
     if (!isDone) {
         if (timedOut) {
             const double now = ClockMs();
-            if (!start->finished.load(std::memory_order_acquire))
-                retiredStarting_.push_back(starting_);
             starting_.reset();
             if (!start->isProgman) {
                 failedWorker_ = start->desktop;
@@ -514,7 +498,6 @@ bool DesktopBackdrop::StartCapture()
     item_ = std::move(start->item);
     pool_ = std::move(start->pool);
     session_ = std::move(start->session);
-    activeRetirement_ = std::move(start->retirement);
     size_ = start->size;
     targetCheckMs_ = ClockMs() + kTargetCheckMs;
     closedState_ = std::make_shared<ClosedState>(frameEvent_);
@@ -531,31 +514,23 @@ void DesktopBackdrop::StopCapture()
 {
     if (starting_) { // still starting: dropped when it is done, or release adopted WGC objects outside lock
         starting_->stop.store(true, std::memory_order_release);
-        winrt::Windows::Graphics::Capture::GraphicsCaptureItem abandonItem{nullptr};
-        winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool abandonPool{nullptr};
-        winrt::Windows::Graphics::Capture::GraphicsCaptureSession abandonSession{nullptr};
-        std::shared_ptr<AsyncWorkSlot> abandonSlot;
+        wgc::GraphicsCaptureItem abandonItem{nullptr};
+        wgc::Direct3D11CaptureFramePool abandonPool{nullptr};
+        wgc::GraphicsCaptureSession abandonSession{nullptr};
         {
             std::lock_guard g(starting_->lock);
             starting_->abandoned = true;
             abandonItem = std::move(starting_->item);
             abandonSession = std::move(starting_->session);
             abandonPool = std::move(starting_->pool); // its handler holds `starting_`
-            abandonSlot = std::move(starting_->retirement);
         }
-        RetireCaptureObjects(std::move(abandonSlot), std::move(abandonItem), std::move(abandonPool), std::move(abandonSession));
-        if (!starting_->finished.load(std::memory_order_acquire))
-            retiredStarting_.push_back(starting_);
+        RetireCaptureObjects(std::move(abandonItem), std::move(abandonPool), std::move(abandonSession));
         starting_.reset();
     }
     desktop_ = nullptr;
     closedRevoker_.revoke();
     closedState_.reset();
-    RetireCaptureObjects(std::move(activeRetirement_), std::move(item_), std::move(pool_), std::move(session_));
-    activeRetirement_.reset();
-    session_ = nullptr;
-    pool_ = nullptr;
-    item_ = nullptr;
+    RetireCaptureObjects(std::move(item_), std::move(pool_), std::move(session_));
 }
 
 void DesktopBackdrop::Store(ID3D11Texture2D* frame)
@@ -578,27 +553,9 @@ void DesktopBackdrop::Store(ID3D11Texture2D* frame)
 
 void DesktopBackdrop::ReclaimRetired()
 {
-    for (auto it = retired_.begin(); it != retired_.end();) {
-        const auto& state = *it;
-        if (state->finished.load(std::memory_order_acquire) || (state->done && WaitForSingleObject(state->done, 0) == WAIT_OBJECT_0))
-            it = retired_.erase(it);
-        else
-            ++it;
-    }
-    for (auto it = retiredStarting_.begin(); it != retiredStarting_.end();) {
-        const auto& state = *it;
-        if (state->finished.load(std::memory_order_acquire) || (state->doneEvent && WaitForSingleObject(state->doneEvent, 0) == WAIT_OBJECT_0))
-            it = retiredStarting_.erase(it);
-        else
-            ++it;
-    }
-    for (auto it = retiredCleanups_.begin(); it != retiredCleanups_.end();) {
-        const auto& cleanup = *it;
-        if (cleanup->Finished() || (cleanup->DoneEvent() && WaitForSingleObject(cleanup->DoneEvent(), 0) == WAIT_OBJECT_0))
-            it = retiredCleanups_.erase(it);
-        else
-            ++it;
-    }
+    std::erase_if(retired_, [](const std::shared_ptr<Wallpaper>& state) {
+        return state->finished.load(std::memory_order_acquire) || (state->done && WaitForSingleObject(state->done, 0) == WAIT_OBJECT_0);
+    });
 }
 
 } // namespace atrium

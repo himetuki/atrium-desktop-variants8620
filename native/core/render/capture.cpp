@@ -14,22 +14,6 @@ namespace wgd = winrt::Windows::Graphics::DirectX;
 
 namespace atrium {
 
-struct MonitorCapture::DuplicatedEventHandle {
-    HANDLE handle = nullptr;
-    explicit DuplicatedEventHandle(HANDLE source)
-    {
-        if (source)
-            DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &handle, 0, FALSE, DUPLICATE_SAME_ACCESS);
-    }
-    DuplicatedEventHandle(const DuplicatedEventHandle&) = delete;
-    DuplicatedEventHandle& operator=(const DuplicatedEventHandle&) = delete;
-    ~DuplicatedEventHandle()
-    {
-        if (handle)
-            CloseHandle(handle);
-    }
-};
-
 namespace {
 
 constexpr int kBuffers = 1;
@@ -201,10 +185,9 @@ bool MonitorCapture::Start(bool throwOnError)
         // full-monitor buffer costs 4 bytes per pixel (8 bytes under FP16 HDR).
         pool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(device_, format, kBuffers, size_);
         active_ = std::make_shared<std::atomic<bool>>(true);
-        frameEventCopy_ = std::make_shared<DuplicatedEventHandle>(frameEvent_);
-        token_ = pool_.FrameArrived([active = active_, eventHandle = frameEventCopy_](auto&&, auto&&) {
-            if (active->load(std::memory_order_acquire) && eventHandle && eventHandle->handle)
-                SetEvent(eventHandle->handle);
+        token_ = pool_.FrameArrived([active = active_, frameEvent = frameEvent_](auto&&, auto&&) {
+            if (active->load(std::memory_order_acquire) && frameEvent)
+                SetEvent(frameEvent);
         });
         session_ = pool_.CreateCaptureSession(item);
         session_.IsCursorCaptureEnabled(false);
@@ -245,7 +228,6 @@ void MonitorCapture::Stop()
     pool_ = nullptr;
     device_ = nullptr;
     token_ = {};
-    frameEventCopy_.reset();
     active_.reset();
 }
 
