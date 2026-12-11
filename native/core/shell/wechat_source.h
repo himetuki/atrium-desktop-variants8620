@@ -86,9 +86,6 @@ bool ShouldBreakWeChatCooldown(WeChatBusyState prev, WeChatBusyState now);
 
 struct WeChatThrottleOutput {
     DWORD waitMs = 0;
-    bool requeueFlashWake = false;
-    // Retained only for throttle-contract tests; PollInstance preserves reading/baseline (#190).
-    bool clearReadingAndBaseline = false;
     ULONGLONG nextBusyUntilTick = 0;
     bool nextSampledWhileBusy = false;
     ULONGLONG nextFollowUpTick = 0;
@@ -108,14 +105,12 @@ public:
     void Wake(DWORD pid = 0)
     {
         const ULONGLONG now = GetTickCount64();
-        lastFlash_ = now;
         if (pid != 0) {
             std::lock_guard lock(flashMu_);
             flashByPid_[pid] = now;
         } else {
             globalFlash_ = now;
         }
-        wakePending_ = true;
         SetEvent(wake_);
     }
     // The chat list reads (a shown window's, or the rows held from it).
@@ -175,7 +170,7 @@ private:
     void PublishInstanceRows(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, bool mainForeground,
                              const std::vector<std::pair<std::wstring, WeChatRow>>& rows, int nextState, bool flashWake);
     bool PollInstanceDb(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, bool mainForeground, bool flashWake);
-    bool PollInstance(IUIAutomation* uia, IUIAutomationCondition* cells, WeChatInstance& inst, LoopState& loop, DWORD& nextWaitMs);
+    void PollInstance(IUIAutomation* uia, IUIAutomationCondition* cells, WeChatInstance& inst, LoopState& loop, DWORD& nextWaitMs);
     DWORD StepInstances(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAutomationCacheRequest* cache, LoopState& loop, ULONGLONG tick);
     HWND notify_;
     UINT msg_;
@@ -186,8 +181,6 @@ private:
     std::atomic<bool> postCards_{true};
     std::atomic<bool> readDb_{false};
     std::atomic<int> unread_{0};
-    std::atomic<bool> wakePending_{false};
-    std::atomic<ULONGLONG> lastFlash_{0}; // GetTickCount64 of WeChat's last flash (Wake)
     std::atomic<ULONGLONG> globalFlash_{0};
     mutable std::mutex flashMu_;
     std::map<DWORD, ULONGLONG> flashByPid_;

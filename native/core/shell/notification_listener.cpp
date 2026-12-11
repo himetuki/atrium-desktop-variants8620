@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cwctype>
 #include <map>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -144,7 +145,6 @@ bool SenderInFront(const SeenToast& toast, const std::vector<ForegroundApp>& rec
 }
 
 struct PollOutcome {
-    bool changed = false;
     bool hasActiveToast = false;
     bool accessLost = false;
     wunm::UserNotificationListenerAccessStatus accessStatus = wunm::UserNotificationListenerAccessStatus::Allowed;
@@ -159,11 +159,10 @@ PollOutcome PollOnce(const wunm::UserNotificationListener& listener, HWND notify
     if (list.Size() == 0) {
         const auto nowAccess = listener.GetAccessStatus();
         if (nowAccess != wunm::UserNotificationListenerAccessStatus::Allowed)
-            return {false, false, true, nowAccess};
+            return {false, true, nowAccess};
     }
     std::map<uint32_t, SeenToast> now;
     const auto clock = winrt::clock::now();
-    bool changed = false;
     for (const auto& un : list) {
         // Reading a toast's text parses its XML; only a toast that is new or recent
         // is hashed here because senders update live toasts in place soon after creation.
@@ -178,7 +177,6 @@ PollOutcome PollOnce(const wunm::UserNotificationListener& listener, HWND notify
         entry = {hash, old != seen.end() && old->second.posted, old != seen.end() ? old->second.app : L"", old != seen.end() ? old->second.appId : L""};
         if (first || (old != seen.end() && old->second.hash == hash))
             continue;
-        changed = true;
         Notice n = ToNotice(un);
         if (n.title.empty() && n.body.empty())
             continue;
@@ -192,13 +190,11 @@ PollOutcome PollOnce(const wunm::UserNotificationListener& listener, HWND notify
         if (posted <= 3 || posted % 50 == 0)
             Log(L"listener: %s toast from %s (%d so far)", old == seen.end() ? L"new" : L"updated", app.c_str(), posted);
     }
-    for (Notice& gone : DiffGoneToasts(seen, now, first, notifyAlways, [&](const SeenToast& t) { return SenderInFront(t, recentForeground); })) {
-        changed = true;
+    for (Notice& gone : DiffGoneToasts(seen, now, first, notifyAlways, [&](const SeenToast& t) { return SenderInFront(t, recentForeground); }))
         PostOwned(notify, msg, 0, std::make_unique<Notice>(std::move(gone)));
-    }
     const bool hasActive = std::ranges::any_of(now, [](const auto& kv) { return kv.second.posted; });
     seen = std::move(now);
-    return {changed, hasActive};
+    return {hasActive};
 }
 
 std::wstring WpnNotificationsDir()
@@ -232,6 +228,8 @@ bool BufferHasWpnDbChange(const std::vector<BYTE>& buf, DWORD bytes)
     }
     return false;
 }
+
+enum class WatchEvent { None, DbChanged, Overflow };
 
 class WpnDirWatcher {
 public:
@@ -284,22 +282,26 @@ public:
             ResetEvent(event_);
     }
 
-    WpnWatchConsumeResult ConsumeChanged()
+    WatchEvent ConsumeChanged()
     {
         if (!Active())
-            return {};
+            return WatchEvent::None;
         DWORD bytes = 0;
         if (!GetOverlappedResult(dir_, &ov_, &bytes, FALSE)) {
-            const WpnWatchErrorAction action = ClassifyWpnWatchError(GetLastError());
-            if (action.keepPending)
-                return {};
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_INCOMPLETE)
+                return WatchEvent::None;
             pending_ = false;
-            if (action.close || (action.reissue && !Reissue()))
-                Close();
-            return {.dbChanged = false, .rescanNeeded = action.rescanNeeded};
+            if (err == ERROR_NOTIFY_ENUM_DIR) {
+                if (!Reissue())
+                    Close();
+                return WatchEvent::Overflow;
+            }
+            Close();
+            return WatchEvent::None;
         }
         pending_ = false;
-        const WpnWatchConsumeResult out = ClassifyWpnWatchCompletion(bytes, BufferHasWpnDbChange(buf_, bytes));
+        const WatchEvent out = bytes == 0 ? WatchEvent::Overflow : (BufferHasWpnDbChange(buf_, bytes) ? WatchEvent::DbChanged : WatchEvent::None);
         if (!Reissue())
             Close();
         return out;
@@ -387,12 +389,12 @@ private:
             return;
         }
         const bool dueFallback = first_ || (nowTick - lastPollAt_ >= fallbackMs);
-        const bool dueDir = dirState_.hasPendingDirPoll && nowTick >= dirState_.pendingPollAt;
+        const bool dueDir = pendingPollAt_ != 0 && nowTick >= pendingPollAt_;
         if (dueFallback || dueDir) {
             ExecutePoll(dueDir && !dueFallback);
             return;
         }
-        WaitStep(NextWpnWaitMs(nowTick, watcher_.Active(), dirState_.hasPendingDirPoll, dirState_.pendingPollAt, lastPollAt_, hasActiveToast_));
+        WaitStep(NextWpnWaitMs(nowTick, watcher_.Active(), pendingPollAt_ != 0, pendingPollAt_, lastPollAt_, hasActiveToast_));
     }
 
     void HandleDeniedAccess(ULONGLONG nowTick)
@@ -426,14 +428,16 @@ private:
         seen_.clear();
         recentForeground_.clear();
         hasActiveToast_ = false;
-        dirState_ = {};
+        pendingPollAt_ = 0;
+        pendingRescan_ = false;
         lastToastSig_.reset();
         first_ = true;
     }
 
     void ExecutePoll(bool triggeredByDir)
     {
-        dirState_ = {};
+        pendingPollAt_ = 0;
+        pendingRescan_ = false;
         try {
             if (!first_ && !dbPath_.empty()) {
                 if (const auto preSig = ReadWpnToastSignature(dbPath_); preSig && lastToastSig_ && *preSig == *lastToastSig_) {
@@ -469,7 +473,7 @@ private:
             const ULONGLONG afterPoll = GetTickCount64();
             lastPollAt_ = afterPoll;
             lastAccessCheckAt_ = afterPoll;
-            suppressDirUntil_ = NextWpnSuppressUntil(afterPoll, suppressDirUntil_, triggeredByDir, outcome.changed, noOpStreak_);
+            suppressDirUntil_ = afterPoll + kWpnSelfEchoMs;
         } catch (const winrt::hresult_error& e) {
             if (ShouldLogWpnFailure(++failures_))
                 Log(L"listener: read failed 0x%08X (%d in a row)", unsigned(e.code()), failures_);
@@ -501,9 +505,16 @@ private:
             return;
         }
         HANDLE handles[2] = {wake_, watcher_.Event()};
-        const DWORD res = WaitForMultipleObjects(2, handles, FALSE, waitMs);
-        if (res == WAIT_OBJECT_0 + 1)
-            ApplyWpnWatchConsume(dirState_, watcher_.ConsumeChanged(), GetTickCount64(), suppressDirUntil_);
+        if (WaitForMultipleObjects(2, handles, FALSE, waitMs) != WAIT_OBJECT_0 + 1)
+            return;
+        const WatchEvent ev = watcher_.ConsumeChanged();
+        const ULONGLONG now = GetTickCount64();
+        if (ev == WatchEvent::Overflow && !pendingRescan_) {
+            pendingRescan_ = true;
+            pendingPollAt_ = std::max(now + kWpnDebounceMs, suppressDirUntil_);
+        } else if (ev == WatchEvent::DbChanged && now >= suppressDirUntil_ && pendingPollAt_ == 0) {
+            pendingPollAt_ = now + kWpnDebounceMs;
+        }
     }
 
     void PublishAccess(bool allowed)
@@ -529,9 +540,9 @@ private:
     std::vector<ForegroundApp> recentForeground_;
     bool first_ = true;
     bool hasActiveToast_ = false;
-    WpnPendingDirState dirState_;
+    bool pendingRescan_ = false;
+    ULONGLONG pendingPollAt_ = 0;
     int posted_ = 0;
-    int noOpStreak_ = 0;
     int failures_ = 0; // reads failed in a row: the next waits WpnFailureBackoffMs
     ULONGLONG lastPollAt_ = 0;
     ULONGLONG suppressDirUntil_ = 0;
@@ -552,40 +563,20 @@ std::optional<WpnToastSignature> ReadWpnToastSignature(const std::wstring& dbPat
     if (WideCharToMultiByte(CP_UTF8, 0, dbPath.data(), int(dbPath.size()), utf8.data(), needed, nullptr, nullptr) <= 0)
         return std::nullopt;
 
-    struct DbGuard {
-        sqlite3* db = nullptr;
-        DbGuard() = default;
-        DbGuard(const DbGuard&) = delete;
-        DbGuard& operator=(const DbGuard&) = delete;
-        DbGuard(DbGuard&&) = delete;
-        DbGuard& operator=(DbGuard&&) = delete;
-        ~DbGuard()
-        {
-            if (db)
-                sqlite3_close_v2(db);
-        }
-    } guard;
-    if (sqlite3_open_v2(utf8.c_str(), &guard.db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK || !guard.db)
+    sqlite3* rawDb = nullptr;
+    const int openRc = sqlite3_open_v2(utf8.c_str(), &rawDb, SQLITE_OPEN_READONLY, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)> db(rawDb, &sqlite3_close_v2);
+    if (openRc != SQLITE_OK || !db)
         return std::nullopt;
-    sqlite3_busy_timeout(guard.db, 20);
-    if (sqlite3_exec(guard.db, "PRAGMA query_only=ON;", nullptr, nullptr, nullptr) != SQLITE_OK)
+    sqlite3_busy_timeout(db.get(), 20);
+    if (sqlite3_exec(db.get(), "PRAGMA query_only=ON;", nullptr, nullptr, nullptr) != SQLITE_OK)
         return std::nullopt;
 
-    struct StmtGuard {
-        sqlite3_stmt* stmt = nullptr;
-        StmtGuard() = default;
-        StmtGuard(const StmtGuard&) = delete;
-        StmtGuard& operator=(const StmtGuard&) = delete;
-        StmtGuard(StmtGuard&&) = delete;
-        StmtGuard& operator=(StmtGuard&&) = delete;
-        ~StmtGuard()
-        {
-            if (stmt)
-                sqlite3_finalize(stmt);
-        }
-    } stmtGuard;
+    sqlite3_stmt* rawStmt = nullptr;
     static constexpr const char* kSql = "SELECT Id, [Order], DataVersion, ArrivalTime, Payload FROM Notification WHERE Type LIKE 'toast%' ORDER BY Id";
-    if (sqlite3_prepare_v2(guard.db, kSql, -1, &stmtGuard.stmt, nullptr) != SQLITE_OK || !stmtGuard.stmt)
+    const int prepRc = sqlite3_prepare_v2(db.get(), kSql, -1, &rawStmt, nullptr);
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt(rawStmt, &sqlite3_finalize);
+    if (prepRc != SQLITE_OK || !stmt)
         return std::nullopt;
 
     WpnToastSignature sig{.hash = 14695981039346656037ULL, .count = 0};
@@ -599,14 +590,14 @@ std::optional<WpnToastSignature> ReadWpnToastSignature(const std::wstring& dbPat
     };
 
     int rc = SQLITE_OK;
-    while ((rc = sqlite3_step(stmtGuard.stmt)) == SQLITE_ROW) {
+    while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
         ++sig.count;
         for (int col = 0; col < 4; ++col)
-            mixU64(static_cast<uint64_t>(sqlite3_column_int64(stmtGuard.stmt, col)));
-        const int blobBytes = sqlite3_column_bytes(stmtGuard.stmt, 4);
+            mixU64(static_cast<uint64_t>(sqlite3_column_int64(stmt.get(), col)));
+        const int blobBytes = sqlite3_column_bytes(stmt.get(), 4);
         mixU64(static_cast<uint64_t>(blobBytes));
         if (blobBytes > 0) {
-            if (const void* blob = sqlite3_column_blob(stmtGuard.stmt, 4)) {
+            if (const void* blob = sqlite3_column_blob(stmt.get(), 4)) {
                 for (const uint8_t b : std::span<const uint8_t>(static_cast<const uint8_t*>(blob), size_t(blobBytes)))
                     mixByte(b);
             }
