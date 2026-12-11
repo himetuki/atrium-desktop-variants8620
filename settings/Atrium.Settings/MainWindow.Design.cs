@@ -242,7 +242,7 @@ public sealed partial class MainWindow
                 var b = RenderMaterial(BarSettings.Frosted(), w, H, rs, photo.Value);
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (_updatesClosed || _session.Closed || mine != request || photoGeneration != Photo.Generation) return;
+                    if (_session.Closed || mine != request || photoGeneration != Photo.Generation) return;
                     liquid.Background = a.Brush();
                     frosted.Background = b.Brush();
                     Ready("design", photoGeneration);

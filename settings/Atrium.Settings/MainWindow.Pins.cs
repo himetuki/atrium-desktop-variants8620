@@ -261,66 +261,50 @@ public sealed partial class MainWindow
 
     private async void OnAddPin(object sender, RoutedEventArgs e)
     {
-        try
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        List<PickedApp>? picked;
+        try { picked = await _client.PickAppsAsync("dock"); }
+        finally { if (!_session.Closed) button.IsEnabled = true; }
+        if (_session.Closed) return;
+        PinVm? lastAdded = null;
+        bool limitHit = false;
+        foreach (var app in picked ?? [])
         {
-            if (_updatesClosed || _session.Closed) return;
-            var button = (Button)sender;
-            button.IsEnabled = false;
-            List<PickedApp>? picked;
-            try { picked = await _client.PickAppsAsync("dock"); }
-            finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
-            if (_updatesClosed || _session.Closed) return;
-            PinVm? lastAdded = null;
-            bool limitHit = false;
-            foreach (var app in picked ?? [])
+            var pin = app.Pin;
+            if (_pinVms.Any(vm => SamePinnedAppIdentity(vm.Pin, pin))) continue;
+            if (_pinVms.Count >= SettingsSession.MaxPins)
             {
-                var pin = app.Pin;
-                if (_pinVms.Any(vm => SamePinnedAppIdentity(vm.Pin, pin))) continue;
-                if (_pinVms.Count >= SettingsSession.MaxPins)
-                {
-                    limitHit = true;
-                    break;
-                }
-                var vm = new PinVm(this, pin);
-                _pinVms.Add(vm);
-                _ = LoadIconAsync(vm);
-                lastAdded = vm;
+                limitHit = true;
+                break;
             }
-            if (limitHit)
-                ShowMessage(InfoBarSeverity.Warning, Loc.T("Pinned apps limit reached"), Loc.T("You can pin at most 64 apps."));
-            if (lastAdded == null) return;
-            SyncPins();
-            FocusPinButton(lastAdded, "remove");
-            MainDock.List.ScrollIntoView(lastAdded);
-            Changed();
+            var vm = new PinVm(this, pin);
+            _pinVms.Add(vm);
+            _ = LoadIconAsync(vm);
+            lastAdded = vm;
         }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        if (limitHit)
+            ShowMessage(InfoBarSeverity.Warning, Loc.T("Pinned apps limit reached"), Loc.T("You can pin at most 64 apps."));
+        if (lastAdded == null) return;
+        SyncPins();
+        FocusPinButton(lastAdded, "remove");
+        MainDock.List.ScrollIntoView(lastAdded);
+        Changed();
     }
 
     private async void OnImportPins(object sender, RoutedEventArgs e)
     {
-        try
+        var dialog = new ContentDialog
         {
-            if (_updatesClosed || _session.Closed) return;
-            var dialog = new ContentDialog
-            {
-                Title = Loc.T("Import Windows taskbar pins?"),
-                Content = Loc.T("The current pinned list will be replaced by the apps pinned to the Windows taskbar."),
-                PrimaryButtonText = Loc.T("Replace"),
-                CloseButtonText = Loc.T("Cancel"),
-                DefaultButton = ContentDialogButton.Close,
-            };
-            if (await AskAsync(dialog) != ContentDialogResult.Primary || _updatesClosed || _session.Closed) return;
-            CurrentSettings.Pins = CoreClient.ImportTaskbarPins();
-            RebuildPins();
-            Changed();
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+            Title = Loc.T("Import Windows taskbar pins?"),
+            Content = Loc.T("The current pinned list will be replaced by the apps pinned to the Windows taskbar."),
+            PrimaryButtonText = Loc.T("Replace"),
+            CloseButtonText = Loc.T("Cancel"),
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await AskAsync(dialog) != ContentDialogResult.Primary || _session.Closed) return;
+        CurrentSettings.Pins = CoreClient.ImportTaskbarPins();
+        RebuildPins();
+        Changed();
     }
 }

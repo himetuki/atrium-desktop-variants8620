@@ -54,38 +54,31 @@ public sealed partial class MainWindow
     // The preview's photograph: a sample, or the user's own wallpaper (Photo.cs), everywhere at once.
     private async void OnHeroBackgroundChecked(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            if (_updatesClosed || _session.Closed || sender is not RadioButton { Tag: string tag }) return;
-            int selection = ++_photoSelection;
-            int expectedGeneration = Photo.Generation + 1;
-            _photoThawTimer?.Stop();
-            if (tag == Photo.Selected) { ThawAllBut(null); return; }
-            await FreezeAsync("hero", HeroFrame, 1, selection, expectedGeneration);
-            if (_updatesClosed || _session.Closed || selection != _photoSelection) return;
-            await FreezeAsync("notify", NotifyStage, 1, selection, expectedGeneration);
-            if (_updatesClosed || _session.Closed || selection != _photoSelection) return;
-            await FreezeAsync("widgets", WidgetStage, 1, selection, expectedGeneration);
-            if (_updatesClosed || _session.Closed || selection != _photoSelection) return;
-            await FreezeAsync("stage", StagePreview, 1, selection, expectedGeneration);
-            if (_updatesClosed || _session.Closed || selection != _photoSelection) return;
-            await FreezeAsync("design", DesignStack, _compareBuilt ? 2 : 1, selection, expectedGeneration);
-            if (_updatesClosed || _session.Closed || selection != _photoSelection) return;
-            if (!Photo.Select(tag)) { ThawAllBut(null); return; }
-            EnsureSharedPhoto();
-            PhotoChanged?.Invoke();
-            UpdateHero();
-            // Never keep a snapshot up for long, whatever happens to the decode.
-            var timer = _photoThawTimer = DispatcherQueue.CreateTimer();
-            timer.Interval = TimeSpan.FromSeconds(8);
-            timer.IsRepeating = false;
-            timer.Tick += (_, _) => { if (!_updatesClosed && !_session.Closed && selection == _photoSelection) ThawAllBut(null); };
-            timer.Start();
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        if (sender is not RadioButton { Tag: string tag }) return;
+        int selection = ++_photoSelection;
+        int expectedGeneration = Photo.Generation + 1;
+        _photoThawTimer?.Stop();
+        if (tag == Photo.Selected) { ThawAllBut(null); return; }
+        await FreezeAsync("hero", HeroFrame, 1, selection, expectedGeneration);
+        if (selection != _photoSelection) return;
+        await FreezeAsync("notify", NotifyStage, 1, selection, expectedGeneration);
+        if (selection != _photoSelection) return;
+        await FreezeAsync("widgets", WidgetStage, 1, selection, expectedGeneration);
+        if (selection != _photoSelection) return;
+        await FreezeAsync("stage", StagePreview, 1, selection, expectedGeneration);
+        if (selection != _photoSelection) return;
+        await FreezeAsync("design", DesignStack, _compareBuilt ? 2 : 1, selection, expectedGeneration);
+        if (selection != _photoSelection || _session.Closed) return;
+        if (!Photo.Select(tag)) { ThawAllBut(null); return; }
+        EnsureSharedPhoto();
+        PhotoChanged?.Invoke();
+        UpdateHero();
+        // Never keep a snapshot up for long, whatever happens to the decode.
+        var timer = _photoThawTimer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(8);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => { if (selection == _photoSelection) ThawAllBut(null); };
+        timer.Start();
     }
 
     // A snapshot of `target` over its own content (target is a Border with a Panel inside, or a Panel).
@@ -98,7 +91,7 @@ public sealed partial class MainWindow
         var rtb = new RenderTargetBitmap();
         try { await rtb.RenderAsync(target); }
         catch (Exception) { return; }
-        if (selection != _photoSelection || _updatesClosed || _frozen.ContainsKey(key)) return;
+        if (selection != _photoSelection || _session.Closed || _frozen.ContainsKey(key)) return;
         var image = new Image
         {
             Source = rtb,

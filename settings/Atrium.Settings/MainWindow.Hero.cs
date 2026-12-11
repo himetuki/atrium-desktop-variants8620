@@ -580,7 +580,7 @@ public sealed partial class MainWindow
         GlassRenderer.Draw(bg, pixels, bx - inset, by - inset, bw + 2 * inset, bh + 2 * inset, spec);
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (gen != Photo.Generation || _updatesClosed) return;
+            if (gen != Photo.Generation || _session.Closed) return;
             var bmp = new WriteableBitmap(w, h);
             using (var stream = bmp.PixelBuffer.AsStream()) stream.Write(pixels, 0, pixels.Length);
             bmp.Invalidate();

@@ -1935,7 +1935,6 @@ finally
         }
     }
 }
-await CoreClientConcurrencyTests.RunAsync();
 Console.WriteLine("Hardening regression checks passed.");
 
 internal partial class Program

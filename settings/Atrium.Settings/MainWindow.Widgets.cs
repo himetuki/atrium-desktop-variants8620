@@ -75,7 +75,7 @@ public sealed partial class MainWindow
 
     private void OnWidgetCategoryChecked(object sender, RoutedEventArgs e)
     {
-        if (_updatesClosed || _session.Closed || sender is not RadioButton { Tag: string category }) return;
+        if (sender is not RadioButton { Tag: string category }) return;
         foreach (var (name, section) in _widgetSections)
             section.Visibility = category == "All" || category == name ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -83,7 +83,6 @@ public sealed partial class MainWindow
     // The gallery only adds while the widgets are on.
     private void UpdateGallery()
     {
-        if (_updatesClosed || _session.Closed) return;
         bool on = SideWidgets.WidgetsOn;
         WidgetGallery.Opacity = on ? 1 : 0.45;
         WidgetGallery.IsHitTestVisible = on;
@@ -150,14 +149,13 @@ public sealed partial class MainWindow
 
     private async void OnWidgetCardClick(Button button, WidgetChoice choice)
     {
-        if (_addingWidget || _tilesStopped || _updatesClosed || _session.Closed) return;
-        if (string.IsNullOrEmpty(choice.Kind) || string.IsNullOrEmpty(choice.Size)) return;
+        if (_addingWidget || _tilesStopped) return;
         _addingWidget = true;
         button.IsEnabled = false;
         try
         {
             string? error = await _client.AddWidgetAsync(choice.Kind, choice.Size);
-            if (_tilesStopped || _updatesClosed || _session.Closed) return;
+            if (_tilesStopped || _session.Closed) return;
             WidgetHint.Text = error == null
                 ? Loc.F("Added “{0}” to the desktop.", choice.Name)
                 : error.Contains("room", StringComparison.OrdinalIgnoreCase)
@@ -165,41 +163,17 @@ public sealed partial class MainWindow
                     : Loc.F("Not added: {0}", error);
             WidgetHint.Visibility = Visibility.Visible;
         }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-            System.Diagnostics.Debug.WriteLine("widget add failed: " + ex);
-            if (!_tilesStopped && !_updatesClosed && !_session.Closed)
-            {
-                try
-                {
-                    WidgetHint.Text = Loc.F("Not added: {0}", ex.Message);
-                    WidgetHint.Visibility = Visibility.Visible;
-                }
-                catch (Exception uiEx)
-                {
-                    System.Diagnostics.Debug.WriteLine("widget hint update failed: " + uiEx);
-                }
-            }
-        }
         finally
         {
             _addingWidget = false;
-            if (!_tilesStopped && !_updatesClosed && !_session.Closed)
-            {
-                try { button.IsEnabled = true; }
-                catch (Exception uiEx)
-                {
-                    System.Diagnostics.Debug.WriteLine("widget button restore failed: " + uiEx);
-                }
-            }
+            if (!_tilesStopped && !_session.Closed) button.IsEnabled = true;
         }
     }
 
     // The gallery again when the picture or the material changed since it was drawn.
     private void RefreshGallery()
     {
-        if (_tilesStopped || _updatesClosed || _session.Closed) return;
+        if (_tilesStopped) return;
         foreach (var preview in _galleryStages)
         {
             if (preview.RenderedMaterial != null &&
@@ -222,7 +196,7 @@ public sealed partial class MainWindow
 
     private void RenderGalleryCard(GalleryPreview preview)
     {
-        if (_tilesStopped || _updatesClosed || _session.Closed) return;
+        if (_tilesStopped) return;
         var (c, stage, face, viewport) = preview;
         double sw = stage.ActualWidth, sh = stage.ActualHeight;
         if (!double.IsFinite(sw) || !double.IsFinite(sh) || sw <= 28 || sh <= 28) return;
@@ -237,11 +211,7 @@ public sealed partial class MainWindow
         int mine = 0;
         mine = PostTiles(stage, sw, sh, k, [tile], null, frame => EnqueueGalleryApply(() =>
         {
-            if (_tilesStopped || _updatesClosed || _session.Closed ||
-                !_tileRequests.TryGetValue(stage, out int current) || current != mine)
-            {
-                return;
-            }
+            if (_tilesStopped || !_tileRequests.TryGetValue(stage, out int current) || current != mine) return;
             if (frame.Lumas.Length == 0 || tile.W <= 0 || tile.H <= 0) return;
             frame.Apply(stage);
             viewport.Width = sw;
@@ -271,38 +241,29 @@ public sealed partial class MainWindow
 
     private void EnqueueGalleryApply(Action apply)
     {
-        if (_tilesStopped || _updatesClosed || _session.Closed) return;
+        if (_tilesStopped) return;
         _galleryApplyQueue.Enqueue(apply);
         ScheduleGalleryDrain();
     }
 
     private void ScheduleGalleryDrain()
     {
-        if (_galleryApplyScheduled || _tilesStopped || _updatesClosed || _session.Closed || _galleryApplyQueue.Count == 0) return;
+        if (_galleryApplyScheduled || _tilesStopped || _galleryApplyQueue.Count == 0) return;
         _galleryApplyScheduled = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, DrainGalleryApplies);
     }
 
     private void DrainGalleryApplies()
     {
         _galleryApplyScheduled = false;
-        if (_tilesStopped || _updatesClosed || _session.Closed)
+        if (_tilesStopped)
         {
             _galleryApplyQueue.Clear();
             return;
         }
         int processed = 0;
-        while (processed < 4 && _galleryApplyQueue.Count > 0 && !_tilesStopped && !_updatesClosed && !_session.Closed)
+        while (processed < 4 && _galleryApplyQueue.Count > 0 && !_tilesStopped)
         {
-            var apply = _galleryApplyQueue.Dequeue();
-            try
-            {
-                apply();
-            }
-            catch (Exception ex)
-            {
-                App.LogCrash(ex);
-                System.Diagnostics.Debug.WriteLine("gallery apply failed: " + ex);
-            }
+            _galleryApplyQueue.Dequeue()();
             processed++;
         }
         ScheduleGalleryDrain();
@@ -358,7 +319,7 @@ public sealed partial class MainWindow
                           Action<TileFrame> done, bool overlays = false, bool scaled = false, BarSettings? material = null,
                           BarSettings? lastMaterial = null)
     {
-        if (_tilesStopped || _updatesClosed || _session.Closed ||
+        if (_tilesStopped || _session.Closed ||
             !double.IsFinite(w) || !double.IsFinite(h) || !double.IsFinite(k) ||
             w <= 0 || h <= 0 || k <= 0 || tiles.Count == 0)
         {
@@ -379,17 +340,7 @@ public sealed partial class MainWindow
                 startWorker = true;
             }
         }
-        if (startWorker)
-        {
-            _ = Task.Run(RenderTiles).ContinueWith(t =>
-            {
-                if (t.Exception != null)
-                {
-                    App.LogCrash(t.Exception);
-                    System.Diagnostics.Debug.WriteLine("tile render worker failed: " + t.Exception);
-                }
-            }, TaskScheduler.Default);
-        }
+        if (startWorker) _ = Task.Run(RenderTiles);
         return mine;
     }
 
@@ -467,17 +418,8 @@ public sealed partial class MainWindow
                             }
                             DispatcherQueue.TryEnqueue(() =>
                             {
-                                if (_tilesStopped || _updatesClosed || _session.Closed) return;
-                                if (!_tileRequests.TryGetValue(job.Target, out int current) || current != job.Id) return;
-                                try
-                                {
-                                    job.Done(frame);
-                                }
-                                catch (Exception ex)
-                                {
-                                    App.LogCrash(ex);
-                                    System.Diagnostics.Debug.WriteLine("tile preview apply failed: " + ex);
-                                }
+                                if (_tilesStopped || _session.Closed) return;
+                                if (_tileRequests.TryGetValue(job.Target, out int current) && current == job.Id) job.Done(frame);
                             });
                         });
                     }

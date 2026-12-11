@@ -93,7 +93,7 @@ public sealed partial class MainWindow
     private async Task LoadMenuBarIconAsync(MenuBarAppVm vm)
     {
         await LoadRowIconAsync(vm);
-        if (_updatesClosed || _session.Closed) return;
+        if (_session.Closed) return;
         RefreshMenuBarPreview(); // the strip shows it too
     }
 
@@ -149,32 +149,24 @@ public sealed partial class MainWindow
     // Chosen in Launchpad, as apps are chosen for its categories; each once, at most MaxMenuBarApps.
     private async void OnAddMenuBarApps(object sender, RoutedEventArgs e)
     {
-        try
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        List<PickedApp>? picked;
+        try { picked = await _client.PickAppsAsync("menubar"); }
+        finally { if (!_session.Closed) button.IsEnabled = true; }
+        if (_session.Closed) return;
+        bool added = false;
+        foreach (var app in picked ?? [])
         {
-            if (_updatesClosed || _session.Closed) return;
-            var button = (Button)sender;
-            button.IsEnabled = false;
-            List<PickedApp>? picked;
-            try { picked = await _client.PickAppsAsync("menubar"); }
-            finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
-            if (_updatesClosed || _session.Closed) return;
-            bool added = false;
-            foreach (var app in picked ?? [])
-            {
-                if (_menuBarApps.Count >= BarSettings.MaxMenuBarApps) break;
-                var pin = app.Pin;
-                if (_menuBarApps.Any(vm => SamePinnedAppIdentity(vm.App, pin))) continue;
-                var vm = new MenuBarAppVm(this, pin);
-                _menuBarApps.Add(vm);
-                _ = LoadMenuBarIconAsync(vm);
-                added = true;
-            }
-            if (added) SyncMenuBarApps();
+            if (_menuBarApps.Count >= BarSettings.MaxMenuBarApps) break;
+            var pin = app.Pin;
+            if (_menuBarApps.Any(vm => SamePinnedAppIdentity(vm.App, pin))) continue;
+            var vm = new MenuBarAppVm(this, pin);
+            _menuBarApps.Add(vm);
+            _ = LoadMenuBarIconAsync(vm);
+            added = true;
         }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        if (added) SyncMenuBarApps();
     }
 
     // A feature's own “Show on the menu bar”, right under its “Show on the taskbar”: the tray, the input

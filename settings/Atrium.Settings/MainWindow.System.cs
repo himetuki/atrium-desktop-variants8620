@@ -43,33 +43,11 @@ public sealed partial class MainWindow
     {
         _coreProcess?.Dispose();
         _coreProcess = null;
-        var wait = _coreExitWait;
+        _coreExitWait?.Unregister(null);
         _coreExitWait = null;
-        var handle = _coreProcessHandle;
+        _coreProcessHandle?.Dispose();
         _coreProcessHandle = null;
         _coreExitDenied = false;
-        if (wait != null)
-        {
-            var done = new ManualResetEvent(false);
-            if (wait.Unregister(done))
-            {
-                // Defer handle disposal until the threadpool wait has fully unregistered.
-                ThreadPool.QueueUserWorkItem(_ =>
-                {
-                    try { done.WaitOne(5000); }
-                    finally { done.Dispose(); handle?.Dispose(); }
-                });
-            }
-            else
-            {
-                done.Dispose();
-                handle?.Dispose();
-            }
-        }
-        else
-        {
-            handle?.Dispose();
-        }
     }
 
     private CorePrivilegeInfo CurrentPrivilegeInfo() =>
@@ -106,26 +84,18 @@ public sealed partial class MainWindow
 
     private async void OnAdminActionClick(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            if (_updatesClosed || _session.Closed) return;
-            var model = CoreClient.GetAdminCardState(_client.Connected, CurrentPrivilegeInfo(), CoreClient.CoreExe() != null, _coreChanging);
-            if (model.Action is AdminCardAction.StartAsAdmin or AdminCardAction.RestartAsAdmin)
-                await RestartAsAdminUiAsync();
-            else if (model.Action == AdminCardAction.RestartAsStandard)
-                await RestartAsStandardUiAsync();
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        var model = CoreClient.GetAdminCardState(_client.Connected, CurrentPrivilegeInfo(), CoreClient.CoreExe() != null, _coreChanging);
+        if (model.Action is AdminCardAction.StartAsAdmin or AdminCardAction.RestartAsAdmin)
+            await RestartAsAdminUiAsync();
+        else if (model.Action == AdminCardAction.RestartAsStandard)
+            await RestartAsStandardUiAsync();
     }
 
     private async Task RestartAsStandardUiAsync()
     {
         if (_coreChanging || !_client.Connected || !_client.CoreElevated || !_client.CanDeElevate) return;
         if (_session.HasUnsavedChanges && !await SaveAsync()) return;
-        if (_updatesClosed || _session.Closed) return;
+        if (_session.Closed) return;
 
         HookSystemClosed();
         _coreChanging = true;
@@ -138,9 +108,9 @@ public sealed partial class MainWindow
         try
         {
             var result = await _client.RestartAsStandardAsync(_lifecycleCts.Token);
-            if (_updatesClosed || _session.Closed) return;
+            if (_session.Closed) return;
             if (result.Reconnected) await SyncConnectedStateAsync();
-            if (_updatesClosed || _session.Closed) return;
+            if (_session.Closed) return;
             if (result.Succeeded)
             {
                 WatchCore();
@@ -156,7 +126,7 @@ public sealed partial class MainWindow
         finally
         {
             FinishCoreChange(watch: true);
-            if (!_updatesClosed && !_session.Closed) RefreshAdminCard();
+            if (!_session.Closed) RefreshAdminCard();
         }
     }
 
@@ -166,7 +136,7 @@ public sealed partial class MainWindow
         string? exe = CoreClient.CoreExe();
         if (exe == null) return;
         if (_session.HasUnsavedChanges && !await SaveAsync()) return;
-        if (_updatesClosed || _session.Closed) return;
+        if (_session.Closed) return;
 
         _coreChanging = true;
         RefreshAdminCard();
@@ -179,13 +149,13 @@ public sealed partial class MainWindow
             using var launched = Process.Start(CoreClient.CoreStartInfo(exe, runAsAdmin: true, replace: true));
             if (wasConnected) _client.Disconnect();
             bool reconnected = false;
-            for (int i = 0; i < 66 && !_updatesClosed && !_session.Closed; i++)
+            for (int i = 0; i < 66 && !_session.Closed; i++)
             {
                 if (await _client.ConnectAsync(150))
                 {
-                    if (_updatesClosed || _session.Closed) return;
+                    if (_session.Closed) return;
                     await SyncConnectedStateAsync();
-                    if (_updatesClosed || _session.Closed) return;
+                    if (_session.Closed) return;
                     if (_client.CoreElevated || (_client.InstanceId != null && _client.InstanceId != previousId))
                     {
                         reconnected = true;
@@ -195,7 +165,7 @@ public sealed partial class MainWindow
                 }
                 await Task.Delay(150);
             }
-            if (_updatesClosed || _session.Closed) return;
+            if (_session.Closed) return;
             if (!reconnected)
             {
                 ShowMessage(InfoBarSeverity.Warning, Loc.T("Could not start as administrator"),
@@ -214,13 +184,13 @@ public sealed partial class MainWindow
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
-            if (!_updatesClosed && !_session.Closed)
+            if (!_session.Closed)
                 ShowMessage(InfoBarSeverity.Error, Loc.T("Could not start as administrator"), error.Message);
         }
         finally
         {
             FinishCoreChange(watch: true);
-            if (!_updatesClosed && !_session.Closed) RefreshAdminCard();
+            if (!_session.Closed) RefreshAdminCard();
         }
     }
 
@@ -236,9 +206,9 @@ public sealed partial class MainWindow
     {
         long draftBefore = _session.DraftVersion;
         await _client.ConnectAsync(800);
-        if (_updatesClosed || _session.Closed) return;
+        if (_session.Closed) return;
         var state = await _client.GetAsync();
-        if (_updatesClosed || _session.Closed) return;
+        if (_session.Closed) return;
         var pending = App.TakePendingState();
         if (pending.Current != null && pending.Saved != null)
             _session.ApplyInitialState(state.Saved, state.Current, state.InstanceId, state.Revision, pending.Saved, pending.Current);
@@ -266,14 +236,10 @@ public sealed partial class MainWindow
         if (_session.HasUnsavedChanges && !_session.HasPinOverflow) SchedulePreview();
         if (Content is FrameworkElement { IsLoaded: true }) App.SignalStartupReady(_client.Connected && _client.StateConfirmed);
         else if (Content is FrameworkElement root) root.Loaded += (_, _) => App.SignalStartupReady(_client.Connected && _client.StateConfirmed);
-        if (_reconnectTimer == null && !_updatesClosed)
+        if (_reconnectTimer == null && !_session.Closed)
         {
             _reconnectTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-            _reconnectTimer.Tick += async (_, _) =>
-            {
-                try { await ReconnectAsync(); }
-                catch (Exception ex) { App.LogCrash(ex); }
-            };
+            _reconnectTimer.Tick += async (_, _) => await ReconnectAsync();
             _reconnectTimer.Start();
         }
     }
@@ -282,7 +248,7 @@ public sealed partial class MainWindow
     {
         long draftBefore = _session.DraftVersion;
         var state = await _client.GetAsync();
-        if (_updatesClosed || _session.Closed || !state.FromCore) return;
+        if (_session.Closed || !state.FromCore) return;
         bool preview = _session.ApplyReconnectSnapshot(state.Saved, state.Current, state.InstanceId, state.Revision, draftBefore);
         LoadIntoControls();
         UpdateButtons();
@@ -292,7 +258,7 @@ public sealed partial class MainWindow
     private void FinishCoreChange(bool watch = false)
     {
         _coreChanging = false;
-        if (_updatesClosed) return;
+        if (_session.Closed) return;
         if (watch) WatchCore();
         ShowStatus(_client.Connected);
         if (_closeAfterCore) { _closeAfterCore = false; _ = CloseRequestedAsync(); }
@@ -305,17 +271,17 @@ public sealed partial class MainWindow
 
     private async Task ReconnectAsync()
     {
-        if (_reconnecting || _coreChanging || _updatesClosed || _session.Closed || _client.Connected) return;
+        if (_reconnecting || _coreChanging || _session.Closed || _client.Connected) return;
         _reconnecting = true;
         try
         {
-            if (!await _client.ConnectAsync(300) || _updatesClosed || _session.Closed)
+            if (!await _client.ConnectAsync(300) || _session.Closed)
             {
-                if (!_updatesClosed && !_session.Closed && !_coreChanging) ShowStatus(_client.Connected);
+                if (!_session.Closed && !_coreChanging) ShowStatus(_client.Connected);
                 return;
             }
             await SyncConnectedStateAsync();
-            if (_updatesClosed || _session.Closed) return;
+            if (_session.Closed) return;
             WatchCore();
             ShowStatus(_client.Connected);
         }
@@ -366,10 +332,10 @@ public sealed partial class MainWindow
     private void WatchCore()
     {
         HookSystemClosed();
-        if (_updatesClosed) return;
+        if (_session.Closed) return;
         if (!_client.Connected && CoreClient.IsProcessRunning(_coreProcessHandle)) return;
         DetachCoreProcess();
-        if (!_client.Connected || _updatesClosed) return;
+        if (!_client.Connected || _session.Closed) return;
         var handle = CoreClient.TryOpenProcessHandle(_client.ProcessId, out bool accessDenied);
         if (handle == null)
         {
@@ -389,7 +355,7 @@ public sealed partial class MainWindow
 
     private async void OnCoreToggled(object sender, RoutedEventArgs e)
     {
-        if (_updatingCoreSwitch || _coreChanging || _updatesClosed || _session.Closed) return;
+        if (_updatingCoreSwitch || _coreChanging) return;
         bool start = CoreSwitch.IsOn;
         _coreChanging = true;
         CoreSwitch.IsEnabled = false;
@@ -402,31 +368,26 @@ public sealed partial class MainWindow
             {
                 using var launched = Process.Start(CoreClient.CoreStartInfo(exe));
                 if (!await _client.ConnectAsync(8000)) throw new TimeoutException(Loc.T("Could not connect to Atrium. Try again later."));
-                if (_updatesClosed || _session.Closed) return;
+                if (_session.Closed) return;
                 await SyncConnectedStateAsync();
-                if (_updatesClosed || _session.Closed) return;
             }
             else
             {
                 int oldPid = _client.ProcessId;
                 bool sentQuit = _client.Connected && await _client.QuitCoreAsync();
-                if (_updatesClosed || _session.Closed) return;
+                if (_session.Closed) return;
                 _client.Disconnect();
                 WatchCore();
                 if (!await WaitForCoreExitAsync(exe, sentQuit, oldPid))
                     throw new InvalidOperationException(Loc.T("Atrium has not quit yet. Try again later."));
-                if (_updatesClosed || _session.Closed) return;
+                if (_session.Closed) return;
                 _client.Disconnect(coreStopped: true);
             }
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or TimeoutException or IOException)
         {
-            if (!_updatesClosed && !_session.Closed)
+            if (!_session.Closed)
                 ShowMessage(InfoBarSeverity.Error, start ? Loc.T("Could not start") : Loc.T("Could not close"), error.Message);
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
         }
         finally { FinishCoreChange(watch: true); }
     }
@@ -455,24 +416,16 @@ public sealed partial class MainWindow
 
     private async void ReloadExternal()
     {
-        try
-        {
-            if (_updatesClosed || _session.Closed) return;
-            int id = ++_settingsReload;
-            await Task.Delay(120); // one reload for a burst of writes
-            if (id != _settingsReload || _updatesClosed || _session.Closed || !_client.Connected) return;
-            var state = await _client.GetAsync();
-            if (id != _settingsReload || _updatesClosed || _session.Closed || !state.FromCore) return;
-            if (!_session.ApplyExternalChange(state.Saved, state.Revision)) return;
-            LoadIntoControls();
-            UpdateButtons();
-            if (WidgetMapShown) ShowWidgetMap();
-            if (_page == 5) ShowStagePreview(true);
-            if (_session.HasUnsavedChanges && !_session.HasPinOverflow) SchedulePreview(); // the edits made here, over the new state
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        int id = ++_settingsReload;
+        await Task.Delay(120); // one reload for a burst of writes
+        if (id != _settingsReload || _session.Closed || !_client.Connected) return;
+        var state = await _client.GetAsync();
+        if (id != _settingsReload || _session.Closed || !state.FromCore) return;
+        if (!_session.ApplyExternalChange(state.Saved, state.Revision)) return;
+        LoadIntoControls();
+        UpdateButtons();
+        if (WidgetMapShown) ShowWidgetMap();
+        if (_page == 5) ShowStagePreview(true);
+        if (_session.HasUnsavedChanges && !_session.HasPinOverflow) SchedulePreview(); // the edits made here, over the new state
     }
 }

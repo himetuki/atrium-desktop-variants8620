@@ -158,22 +158,15 @@ public sealed partial class MainWindow
 
     private async void OnEnhancedSearchUpdate(object sender, RoutedEventArgs e)
     {
-        if (_spEnhancedBusy || _spEnhancedState == null || _spEnhancedUpdate == null || _updatesClosed || _session.Closed) return;
+        if (_spEnhancedBusy || _spEnhancedState == null || _spEnhancedUpdate == null) return;
         _spEnhancedBusy = true;
         _spEnhancedUpdate.IsEnabled = false;
         _spEnhancedState.Text = Loc.T("Updating the search service…");
         string? error;
-        try
-        {
-            error = await EnhancedSearch.SetAsync(true); // --install upgrades in place, keeping the index
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-            error = ex.Message;
-        }
+        try { error = await EnhancedSearch.SetAsync(true); } // --install upgrades in place, keeping the index
+        catch (Exception ex) { error = ex.Message; }
         _spEnhancedBusy = false;
-        if (_updatesClosed || _session.Closed) return;
+        if (_session.Closed) return;
         _spEnhancedUpdate.IsEnabled = true;
         ShowEnhancedSearch();
         if (error != null) _spEnhancedState.Text = error;
@@ -181,23 +174,16 @@ public sealed partial class MainWindow
 
     private async void OnEnhancedSearchToggled(object sender, RoutedEventArgs e)
     {
-        if (_loading || _spEnhancedBusy || _spEnhancedSwitch == null || _spEnhancedState == null || _updatesClosed || _session.Closed) return;
+        if (_loading || _spEnhancedBusy || _spEnhancedSwitch == null || _spEnhancedState == null) return;
         bool install = _spEnhancedSwitch.IsOn;
         _spEnhancedBusy = true;
         _spEnhancedSwitch.IsEnabled = false;
         _spEnhancedState.Text = Loc.T(install ? "Installing the search service…" : "Removing the search service…");
         string? error;
-        try
-        {
-            error = await EnhancedSearch.SetAsync(install);
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-            error = ex.Message;
-        }
+        try { error = await EnhancedSearch.SetAsync(install); }
+        catch (Exception ex) { error = ex.Message; }
         _spEnhancedBusy = false;
-        if (_updatesClosed || _session.Closed) return;
+        if (_session.Closed) return;
         _spEnhancedSwitch.IsEnabled = true;
         ShowEnhancedSearch();
         if (error != null) _spEnhancedState.Text = error;
@@ -295,11 +281,7 @@ public sealed partial class MainWindow
             group.ExtraButtonHost.Visibility = Visibility.Visible;
         }
         group.ItemsList.ItemsSource = vms;
-        group.AddClicked += async (_, _) =>
-        {
-            try { await PickStackAsync(isFile); }
-            catch (Exception ex) { App.LogCrash(ex); }
-        };
+        group.AddClicked += async (_, _) => await PickStackAsync(isFile);
         group.ItemsDragCompleted += (_, _) => OnStackDragCompleted(isFile);
         if (isFile) _stFilesGroup = group;
         else _stFoldersGroup = group;
@@ -494,7 +476,7 @@ public sealed partial class MainWindow
         if (!_stackIconCache.TryGetValue(vm.FullPath, out var source))
         {
             var img = await ShellIcons.LoadAsync(vm.FullPath, 96);
-            if (_updatesClosed || _session.Closed ||
+            if (_session.Closed ||
                 (!StackVms(isFile: true).Contains(vm) && !StackVms(isFile: false).Contains(vm)))
             {
                 return;
@@ -560,7 +542,7 @@ public sealed partial class MainWindow
         if (!_stackIconCache.TryGetValue(path, out var source))
         {
             var img = await ShellIcons.LoadAsync(path, 96);
-            if (_updatesClosed || _session.Closed) return;
+            if (_session.Closed) return;
             if (img != null)
             {
                 var bmp = new WriteableBitmap(img.Width, img.Height);
@@ -616,18 +598,17 @@ public sealed partial class MainWindow
 
     private Task PickStackAsync(bool isFile)
     {
-        if (_updatesClosed || _session.Closed) return Task.CompletedTask;
         nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         if (isFile)
         {
             string[] picked = NativeFileDialog.PickFiles(hwnd, Loc.T("Files"), App.LogCrash);
-            if (picked.Length > 0 && !_updatesClosed && !_session.Closed)
+            if (picked.Length > 0 && !_session.Closed)
                 AddStackPaths(picked, isFile: true);
         }
         else
         {
             string? folder = NativeFileDialog.PickFolder(hwnd, App.LogCrash);
-            if (folder != null && !_updatesClosed && !_session.Closed)
+            if (folder != null && !_session.Closed)
                 AddStackPaths([folder], isFile: false);
         }
         return Task.CompletedTask;

@@ -687,7 +687,7 @@ public sealed partial class MainWindow
             timer.IsRepeating = false;
             timer.Tick += (_, _) =>
             {
-                if (!ReferenceEquals(_replayTimer, timer) || !Active || M._updatesClosed) return;
+                if (!ReferenceEquals(_replayTimer, timer) || !Active || M._session.Closed) return;
                 _replayTimer = null;
                 between();
                 _postedKey = "";

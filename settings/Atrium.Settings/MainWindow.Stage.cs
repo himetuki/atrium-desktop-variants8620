@@ -65,18 +65,9 @@ public sealed partial class MainWindow
     // Laid out again once the window has stopped changing size, not at every step of a drag.
     private async void StageResized()
     {
-        try
-        {
-            if (_updatesClosed || _session.Closed) return;
-            int id = ++_stageResize;
-            await Task.Delay(120);
-            if (_updatesClosed || _session.Closed) return;
-            if (id == _stageResize && _page == 5) ShowStagePreview(false);
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        int id = ++_stageResize;
+        await Task.Delay(120);
+        if (!_session.Closed && id == _stageResize && _page == 5) ShowStagePreview(false);
     }
 
     private static string StageArtPath(string name) => System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Stage", name + ".png");
@@ -107,27 +98,20 @@ public sealed partial class MainWindow
 
     private async void OnStageReplay(object sender, RoutedEventArgs e)
     {
-        try
+        if (_stageStrip.Count == 0) return;
+        if (!_stageOut)
         {
-            if (_updatesClosed || _session.Closed || _stageStrip.Count == 0) return;
-            if (!_stageOut)
-            {
-                // Auto-hidden: out of the edge first, as the pointer would bring it.
-                StageReveal(true, true);
-                await Task.Delay(420);
-                if (_updatesClosed || _session.Closed || _stageStrip.Count == 0) return;
-                StagePick(_stageStrip[0], false);
-                await Task.Delay(1400);
-                if (_updatesClosed || _session.Closed) return;
-                StageHideSoon();
-                return;
-            }
+            // Auto-hidden: out of the edge first, as the pointer would bring it.
+            StageReveal(true, true);
+            await Task.Delay(420);
+            if (_session.Closed || _stageStrip.Count == 0) return;
             StagePick(_stageStrip[0], false);
+            await Task.Delay(1400);
+            if (_session.Closed) return;
+            StageHideSoon();
+            return;
         }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        StagePick(_stageStrip[0], false);
     }
 
     // Lays the desktop out again from the model; `animate`: the stage and the strip come in.
@@ -158,10 +142,7 @@ public sealed partial class MainWindow
         {
             // The first time, a moment before the pictures are decoded.
             LoadStageArt().ContinueWith(
-                _ => DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (!_updatesClosed && !_session.Closed && _page == 5) ShowStagePreview(animate);
-                }),
+                _ => DispatcherQueue.TryEnqueue(() => { if (!_session.Closed && _page == 5) ShowStagePreview(animate); }),
                 TaskScheduler.Default);
             return;
         }
@@ -302,20 +283,13 @@ public sealed partial class MainWindow
     // Auto-hidden: back into the edge once the pointer has been away for a moment.
     private async void StageHideSoon()
     {
-        try
-        {
-            if (_updatesClosed || _session.Closed || !_stageOut || !CurrentSettings.StageAutoHide || !CurrentSettings.StageManager) return;
-            int id = ++_stageHideId;
-            _stageHidePending = true;
-            await Task.Delay(350);
-            if (_updatesClosed || _session.Closed || id != _stageHideId || !_stageOut || !CurrentSettings.StageAutoHide) return;
-            _stageHidePending = false;
-            StageReveal(false, true);
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        if (!_stageOut || !CurrentSettings.StageAutoHide || !CurrentSettings.StageManager) return;
+        int id = ++_stageHideId;
+        _stageHidePending = true;
+        await Task.Delay(350);
+        if (_session.Closed || id != _stageHideId || !_stageOut || !CurrentSettings.StageAutoHide) return;
+        _stageHidePending = false;
+        StageReveal(false, true);
     }
 
     // A set's card: its windows (the most recent in front, the others a step inwards and up) turned
