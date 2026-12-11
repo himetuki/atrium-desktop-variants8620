@@ -7,12 +7,10 @@
 #include <windows.h>
 
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 namespace atrium::index {
@@ -21,9 +19,7 @@ struct PipeServerConfig {
     std::wstring pipeName = kIndexerPipeName;
     bool useProductionSecurity = true;
     size_t workerCount = 4;
-    size_t maxConnectionsPerSid = 2;
     DWORD idleTimeoutMs = 15000;
-    DWORD maxSessionDurationMs = 300000;
     std::function<QueryReplyMsg(const QueryRequestMsg&, const QueryContext&)> onQuery;
     std::function<StatusReplyMsg()> onStatus;
     std::function<void(const OpenedRequestMsg&, const QueryContext&)> onOpened;
@@ -48,15 +44,11 @@ private:
     bool HandleRequestMessage(HANDLE pipe, OVERLAPPED& ov, const std::vector<uint8_t>& raw, std::optional<QueryContext>& cachedPrivacyCtx,
                               uint32_t& clientProtocol) const;
     QueryContext ResolveClientPrivacyContext(HANDLE pipe) const;
-    bool TryAcquireSidSlot(const std::wstring& sid) const;
-    void ReleaseSidSlot(const std::wstring& sid) const;
 
     PipeServerConfig config_;
     HANDLE stopEvent_ = nullptr;
     PSECURITY_DESCRIPTOR sd_ = nullptr;
     std::vector<std::thread> workers_;
-    mutable std::mutex sidMutex_;
-    mutable std::unordered_map<std::wstring, size_t> activeBySid_;
     bool running_ = false;
 };
 

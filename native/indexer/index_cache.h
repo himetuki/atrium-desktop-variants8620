@@ -18,25 +18,6 @@ std::wstring DefaultCacheDirectory();
 std::wstring CacheFilePath(std::wstring_view cacheDir, uint32_t volumeSerial);
 bool EnsureDirectoryTree(std::wstring_view dirPath);
 
-struct StagedVolumeCache {
-    std::wstring stagedPath;
-    std::wstring targetPath;
-    HANDLE fileHandle = INVALID_HANDLE_VALUE;
-
-    StagedVolumeCache() = default;
-    ~StagedVolumeCache();
-    StagedVolumeCache(const StagedVolumeCache&) = delete;
-    StagedVolumeCache& operator=(const StagedVolumeCache&) = delete;
-    StagedVolumeCache(StagedVolumeCache&& other) noexcept;
-    StagedVolumeCache& operator=(StagedVolumeCache&& other) noexcept;
-};
-
-// Serializes store into a staging temp file without calling FlushFileBuffers or replacing the target yet.
-bool WriteVolumeCacheStaging(const VolumeStore& store, std::wstring_view filePath, StagedVolumeCache& stagedOut, DWORD* errorOut = nullptr);
-
-// Flushes buffers, closes the staging handle, and atomically replaces the target cache file.
-bool CommitVolumeCacheStaging(StagedVolumeCache& staged, DWORD* errorOut = nullptr);
-
 // Atomically persists a VolumeStore and its journal cursor to filePath.
 bool SaveVolumeCache(const VolumeStore& store, std::wstring_view filePath, DWORD* errorOut = nullptr);
 
