@@ -13,7 +13,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,12 +23,8 @@ struct DesktopAgentCallbacks {
     std::function<void()> onTrayChanged;
     std::function<void()> onYieldChanged;
     std::function<AgentDragOverResult(POINT)> onDragOver;
-    std::function<AgentDragOverResult(POINT, uint64_t)> onDragOverEpoch;
     std::function<void()> onDragLeave;
-    std::function<void(uint64_t)> onDragLeaveEpoch;
-    std::function<void(const std::wstring&, const std::vector<std::wstring>&)> onDropFiles;
-    std::function<bool(const std::wstring&, const std::vector<std::wstring>&)> onDropFilesAccepted;
-    std::function<bool(const std::wstring&, const std::vector<std::wstring>&, uint64_t)> onDropFilesAcceptedEpoch;
+    std::function<bool(const std::wstring&, const std::vector<std::wstring>&)> onDropFiles; // accepted
     std::function<void(DWORD)> onAgentPidChanged;
 };
 
@@ -58,24 +53,6 @@ public:
 
     bool EvtServerReady() const { return evtReady_.load(); }
     DWORD AgentPid() const { return agentPid_.load(); }
-    uint64_t ActiveAgentEpoch() const
-    {
-        std::lock_guard lock(stateMutex_);
-        return activeAgentPid_ != 0 ? activeAgentEpoch_ : 0;
-    }
-    bool IsActiveEpoch(uint64_t epoch) const
-    {
-        std::lock_guard lock(stateMutex_);
-        return epoch != 0 && activeAgentPid_ != 0 && activeAgentEpoch_ == epoch;
-    }
-    template<class Fn> bool RunIfActiveEpoch(uint64_t epoch, Fn&& fn) const
-    {
-        std::shared_lock actionLock(epochActionMutex_);
-        if (!IsActiveEpoch(epoch))
-            return false;
-        fn();
-        return true;
-    }
     bool Running() const { return agentPid_.load() != 0; }
     bool Degraded() const { return degraded_.load(); }
 
@@ -111,11 +88,8 @@ private:
 
     struct LaunchedProcess {
         std::wstring exePath;
-        std::wstring spawnNonce;
-        FILETIME spawnFloor{};
         HANDLE handle = nullptr;
         DWORD pid = 0;
-        FILETIME creation{};
         bool requireNonElevated = false;
     };
 
@@ -129,22 +103,18 @@ private:
 
     void EvtServerLoop();
     bool ServeEvtPipe(HANDLE pipe);
-    bool VerifyEvtPeer(HANDLE pipe, uint64_t& verifiedEpochOut);
-    bool IsEvtEpochValidLocked(uint64_t verifiedEpoch) const;
-    bool ApplyTraySnapshot(const AgentTraySnapshot& snapshot, uint64_t verifiedEpoch, bool& yieldChangedOut);
-    AgentEventReply HandleEvent(const AgentEventMessage& evt, uint64_t verifiedEpoch, bool& epochValidOut);
+    bool VerifyEvtPeer(HANDLE pipe, DWORD& peerPidOut);
+    bool IsActivePeerLocked(DWORD peerPid) const;
+    bool ApplyTraySnapshotLocked(const AgentTraySnapshot& snapshot); // whether the yield changed
+    AgentEventReply HandleEvent(const AgentEventMessage& evt, DWORD peerPid, bool& activeOut);
 
     void SupervisorLoop();
     bool SpawnAndConnect(winrt::handle& procOut, DWORD& pidOut);
     std::optional<AttachedPeer> TryAttachCmdPeer(HANDLE pipe, const LaunchedProcess& launched);
-    void ReplayDesiredState();
-    template<class PullFn, class CommitFn> void FlushDesiredLoop(DWORD timeoutMs, PullFn&& pull, CommitFn&& commit);
-    void FlushTrayHosting();
-    void FlushPlaces();
-    void FlushDropBars();
+    void FlushDesiredState();
     void ClearAgentStateOnExit();
-    bool EnsureCmdPipeConnectedLocked(DWORD timeoutMs, uint64_t requiredEpoch);
-    SendCommandOutcome SendCommand(const AgentCommandMessage& cmd, AgentCommandReply* replyOut, DWORD timeoutMs, uint64_t requiredEpoch = 0);
+    bool EnsureCmdPipeConnectedLocked(DWORD timeoutMs);
+    SendCommandOutcome SendCommand(const AgentCommandMessage& cmd, AgentCommandReply* replyOut, DWORD timeoutMs);
     void CloseCmdPipeLocked();
 
     DesktopAgentCallbacks callbacks_;
@@ -160,35 +130,20 @@ private:
     std::atomic_bool evtReady_{false};
     std::atomic<DWORD> agentPid_{0};
     std::atomic_bool degraded_{false};
-    std::atomic<uint64_t> nextOpId_{1};
 
+    // What the agent should have; each part is sent again to a new agent (a fresh one hosts nothing).
     mutable std::mutex stateMutex_;
     DWORD activeAgentPid_ = 0;
-    FILETIME activeAgentCreationTime_{};
-    uint64_t activeAgentEpoch_ = 0;
-    bool hosting_ = false;
-    uint64_t desiredHostingSeq_ = 0;
-    uint64_t confirmedHostingSeq_ = 0;
-    uint64_t confirmedHostingEpoch_ = 0;
-    uint64_t attemptedHostingEpoch_ = 0;
-    bool hasAnchor_ = false;
+    bool hosting_ = false, hostingSent_ = true;
+    bool hasAnchor_ = false, anchorSent_ = true;
     RECT anchor_{};
-    uint64_t desiredAnchorSeq_ = 0;
-    uint64_t confirmedAnchorSeq_ = 0;
-    uint64_t confirmedAnchorEpoch_ = 0;
-    std::vector<AgentBarRect> desiredDropBars_;
-    std::vector<AgentBarRect> confirmedDropBars_;
-    uint64_t desiredDropBarsSeq_ = 0;
-    uint64_t confirmedDropBarsSeq_ = 0;
-    uint64_t confirmedDropBarsEpoch_ = 0;
-    uint64_t attemptedDropBarsEpoch_ = 0;
+    std::vector<AgentBarRect> dropBars_;
+    bool dropBarsSent_ = true;
     bool yielded_ = false;
     TrayHostYieldReason yieldReason_ = TrayHostYieldReason::None;
     std::vector<CachedIcon> icons_;
     std::map<uint64_t, std::shared_ptr<const IconImage>> imageCache_;
-    RecentOpTracker seenDropOps_;
 
-    mutable std::shared_mutex epochActionMutex_;
     std::mutex desiredStateSendMutex_;
     std::mutex activeEvtPipeMutex_;
     HANDLE activeEvtPipe_ = INVALID_HANDLE_VALUE;
@@ -196,7 +151,6 @@ private:
     RateLimitedLogGate evtLogGate_{5000};
     std::mutex cmdPipeMutex_;
     HANDLE cmdPipe_ = INVALID_HANDLE_VALUE;
-    uint64_t cmdPipeEpoch_ = 0;
 
     std::thread evtThread_;
     std::thread supervisorThread_;

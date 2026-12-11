@@ -126,8 +126,7 @@ public:
         if (!IsValidAgentDropPayload(key, paths))
             return false;
         AgentEventReply reply;
-        return SendEvent({.type = AgentEventType::Drop, .opId = nextOpId_.fetch_add(1), .key = key, .paths = paths}, reply, kDropEventTimeoutMs) && reply.ok &&
-               reply.allow;
+        return SendEvent({.type = AgentEventType::Drop, .key = key, .paths = paths}, reply, kDropEventTimeoutMs) && reply.ok && reply.allow;
     }
 
 private:
@@ -188,7 +187,7 @@ private:
     AgentCommandReply HandleCommand(const AgentCommandMessage& cmd)
     {
         if (cmd.type == AgentCommandType::Ping)
-            return {.ok = true, .pid = GetCurrentProcessId(), .generation = generation_, .nonce = options_.nonce};
+            return {.ok = true, .pid = GetCurrentProcessId(), .generation = generation_};
         return cmd.type == AgentCommandType::Quit ? AgentCommandReply{.ok = true} : PostStaCommand(cmd);
     }
     AgentCommandReply PostStaCommand(const AgentCommandMessage& cmd);
@@ -421,8 +420,7 @@ private:
     RECT trayAnchor_{};
     std::mutex imageVersionsMutex_, taskMutex_, evtPipeMutex_, evtPushMutex_;
     TraySnapshotAckState snapshotAckState_;
-    RecentOpTracker seenTraySendOps_;
-    std::atomic<uint64_t> nextOpId_{1}, trayCacheEpoch_{1}, evtSession_{0};
+    std::atomic<uint64_t> trayCacheEpoch_{1}, evtSession_{0};
     std::map<uint64_t, DropOverlay> overlays_;
     bool hasTrayAnchor_ = false, dropTimerActive_ = false, prevButtonDown_ = false, buttonPressedInsideOverlay_ = false, snapshotBusy_ = false;
     std::deque<std::shared_ptr<StaTaskState>> taskQueue_;
@@ -683,8 +681,6 @@ AgentCommandReply DesktopAgentHostApp::ExecuteStaCommand(const AgentCommandMessa
         ApplyAnchorIfHosted();
         return {.ok = true};
     case AgentCommandType::TraySend: {
-        if (!seenTraySendOps_.MarkSeenIfNew(cmd.opId))
-            return {.ok = true, .sendStatus = HostSendStatus::NotSent};
         if (!trayHost_)
             return {.error = L"tray_host_disabled"};
         AgentCommandReply reply{.ok = true, .sendStatus = trayHost_->Send(cmd.key, cmd.action, cmd.at, cmd.cell)};
@@ -1103,13 +1099,10 @@ int RunDesktopAgentWithOptions(DWORD corePid, uint64_t generation, HINSTANCE ins
     return DesktopAgentHostApp(corePid, generation, instance, std::move(resolved)).Run();
 }
 
-int RunDesktopAgent(DWORD corePid, uint64_t generation, HINSTANCE instance, const wchar_t* cmdPipeOverride, const wchar_t* evtPipeOverride,
-                    const wchar_t* nonceOverride)
+int RunDesktopAgent(DWORD corePid, uint64_t generation, HINSTANCE instance, const wchar_t* cmdPipeOverride, const wchar_t* evtPipeOverride)
 {
     return RunDesktopAgentWithOptions(corePid, generation, instance,
-                                      {.cmdPipeOverride = cmdPipeOverride ? cmdPipeOverride : L"",
-                                       .evtPipeOverride = evtPipeOverride ? evtPipeOverride : L"",
-                                       .nonce = nonceOverride ? nonceOverride : L""});
+                                      {.cmdPipeOverride = cmdPipeOverride ? cmdPipeOverride : L"", .evtPipeOverride = evtPipeOverride ? evtPipeOverride : L""});
 }
 
 } // namespace atrium

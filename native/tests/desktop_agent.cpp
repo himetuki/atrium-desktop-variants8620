@@ -194,22 +194,15 @@ TEST(DesktopAgentTest, PipeNames)
 
 TEST(DesktopAgentTest, CommandSerialization)
 {
-    AgentCommandMessage cmd{AgentCommandType::TraySend, 9001, false, {}, L"guid:{1234}", tray::HostAction::Double, POINT{120, 400}, RECT{100, 380, 140, 420}};
+    AgentCommandMessage cmd{AgentCommandType::TraySend, false, {}, L"guid:{1234}", tray::HostAction::Double, POINT{120, 400}, RECT{100, 380, 140, 420}};
     AgentCommandMessage parsed;
     EXPECT_TRUE(ValidateAndParseAgentCommand(SerializeAgentCommand(cmd), parsed)) << "parse valid tray-send";
-    EXPECT_TRUE(parsed.type == AgentCommandType::TraySend && parsed.opId == 9001 && parsed.key == cmd.key && parsed.action == cmd.action &&
-                parsed.at.x == 120 && parsed.at.y == 400 && EqualRect(&parsed.cell, &cmd.cell))
-        << "tray-send fields + opId + geometry match";
+    EXPECT_TRUE(parsed.type == AgentCommandType::TraySend && parsed.key == cmd.key && parsed.action == cmd.action && parsed.at.x == 120 && parsed.at.y == 400 &&
+                EqualRect(&parsed.cell, &cmd.cell))
+        << "tray-send fields + geometry match";
 
-    AgentCommandMessage sync{AgentCommandType::SyncDropBars,
-                             0,
-                             false,
-                             {},
-                             L"",
-                             tray::HostAction::Left,
-                             {},
-                             {},
-                             {{1, {0, 1000, 1920, 1080}, true}, {2, {1920, 1000, 3840, 1080}, false}}};
+    AgentCommandMessage sync{AgentCommandType::SyncDropBars, false, {}, L"",
+                             tray::HostAction::Left,         {},    {}, {{1, {0, 1000, 1920, 1080}, true}, {2, {1920, 1000, 3840, 1080}, false}}};
     AgentCommandMessage syncParsed;
     EXPECT_TRUE(ValidateAndParseAgentCommand(SerializeAgentCommand(sync), syncParsed) && syncParsed.bars == sync.bars) << "sync-drop-bars round-trip matches";
 
@@ -250,15 +243,14 @@ TEST(DesktopAgentTest, EventSerializationAndBounds)
                 snapParsed.snapshot.icons[0].flashing)
         << "tray-snapshot lossless hwnd + pixels + flashing";
 
-    AgentEventMessage dragOver{AgentEventType::DragOver, 0, {}, false, TrayHostYieldReason::None, POINT{50, 900}};
+    AgentEventMessage dragOver{AgentEventType::DragOver, {}, false, TrayHostYieldReason::None, POINT{50, 900}};
     AgentEventMessage dragParsed;
     EXPECT_TRUE(ValidateAndParseAgentEvent(SerializeAgentEvent(dragOver), dragParsed) && dragParsed.pt.x == 50 && dragParsed.pt.y == 900)
         << "drag-over round-trip";
 
-    AgentEventMessage drop{AgentEventType::Drop, 7777, {}, false, TrayHostYieldReason::None, {}, L"app-1", {L"C:\\test\\a.txt", L"C:\\test\\b.txt"}};
+    AgentEventMessage drop{AgentEventType::Drop, {}, false, TrayHostYieldReason::None, {}, L"app-1", {L"C:\\test\\a.txt", L"C:\\test\\b.txt"}};
     AgentEventMessage dropParsed;
-    EXPECT_TRUE(ValidateAndParseAgentEvent(SerializeAgentEvent(drop), dropParsed) && dropParsed.opId == 7777 && dropParsed.key == drop.key &&
-                dropParsed.paths == drop.paths)
+    EXPECT_TRUE(ValidateAndParseAgentEvent(SerializeAgentEvent(drop), dropParsed) && dropParsed.key == drop.key && dropParsed.paths == drop.paths)
         << "drop round-trip";
 
     AgentCommandMessage cmdParsed;
@@ -324,7 +316,7 @@ TEST(DesktopAgentTest, LoopbackPipeAndClient)
     cb.onTrayChanged = [&] { trayCalls.fetch_add(1); };
     cb.onYieldChanged = [&] { yieldCalls.fetch_add(1); };
     cb.onDragOver = [](POINT pt) { return AgentDragOverResult{pt.x >= 10 && pt.x <= 100, (pt.x >= 10 && pt.x <= 100) ? L"app-target" : L""}; };
-    cb.onDropFilesAccepted = [&](const std::wstring& key, const std::vector<std::wstring>& paths) {
+    cb.onDropFiles = [&](const std::wstring& key, const std::vector<std::wstring>& paths) {
         if (!acceptDrop.load())
             return false;
         droppedKey = key;
@@ -361,17 +353,15 @@ TEST(DesktopAgentTest, LoopbackPipeAndClient)
     auto sendEvt = [&](const AgentEventMessage& m) {
         return SendNamedPipeOneShot(evtPipe, SerializeAgentEvent(m), replyRaw, 2000) && ValidateAndParseAgentEventReply(replyRaw, replyParsed);
     };
-    EXPECT_TRUE(sendEvt({AgentEventType::DragOver, 0, {}, false, TrayHostYieldReason::None, POINT{50, 10}}) && replyParsed.allow &&
+    EXPECT_TRUE(sendEvt({AgentEventType::DragOver, {}, false, TrayHostYieldReason::None, POINT{50, 10}}) && replyParsed.allow &&
                 replyParsed.key == L"app-target")
         << "drag-over allowed";
-    AgentEventMessage drop{AgentEventType::Drop, 101, {}, false, TrayHostYieldReason::None, {}, L"app-target", {L"C:\\file1.txt"}};
+    AgentEventMessage drop{AgentEventType::Drop, {}, false, TrayHostYieldReason::None, {}, L"app-target", {L"C:\\file1.txt"}};
     acceptDrop.store(false);
     EXPECT_TRUE(sendEvt(drop) && replyParsed.ok && !replyParsed.allow && dropCalls.load() == 0) << "rejected drop returns allow=false";
     acceptDrop.store(true);
-    drop.opId = 102;
     EXPECT_TRUE(sendEvt(drop) && replyParsed.ok && replyParsed.allow && dropCalls.load() == 1 && droppedKey == L"app-target" && droppedPaths.size() == 1)
         << "drop callback accepted files";
-    EXPECT_TRUE(sendEvt(drop) && replyParsed.ok && !replyParsed.allow && dropCalls.load() == 1) << "duplicate drop opId deduplicated";
     client.Shutdown();
 }
 
@@ -495,7 +485,7 @@ TEST(DesktopAgentTest, SlowStaCommandTimeoutNoUaf)
                     (!err || r.error == err))
             << msg;
     };
-    sendExpect(pipe.get(), {AgentCommandType::SetTrayPlaces, 0, false, RECT{0, 0, 10, 10}}, false, L"sta_timeout",
+    sendExpect(pipe.get(), {AgentCommandType::SetTrayPlaces, false, RECT{0, 0, 10, 10}}, false, L"sta_timeout",
                "slow STA command returned sta_timeout without blocking caller");
     sendExpect(pipe.get(), {AgentCommandType::SyncDropBars}, false, L"sta_timeout", "queued command behind slow STA task timed out and cancelled");
     std::this_thread::sleep_for(std::chrono::milliseconds(220));
@@ -541,14 +531,8 @@ TEST(DesktopAgentTest, StalledReaderShutdownUnder500ms)
     EXPECT_TRUE(hostExit.load() == 0 && GetTickCount64() - t1 < 500) << "Cmd server shuts down in < 500ms despite stalled reader";
 }
 
-TEST(DesktopAgentTest, OpTrackerNoReplaySyncBarsAndAckState)
+TEST(DesktopAgentTest, NoReplaySyncBarsAndAckState)
 {
-    RecentOpTracker tracker;
-    for (uint64_t i = 1; i <= RecentOpTracker::kMaxSeenOps; ++i)
-        EXPECT_TRUE(tracker.MarkSeenIfNew(i)) << "first 64 opIds accepted";
-    EXPECT_TRUE(!tracker.MarkSeenIfNew(RecentOpTracker::kMaxSeenOps) && tracker.MarkSeenIfNew(RecentOpTracker::kMaxSeenOps + 1) && tracker.MarkSeenIfNew(1))
-        << "opTracker deduplicates recent and evicts oldest after 64";
-
     TraySnapshotAckState ack;
     AgentTraySnapshot snap;
     snap.icons.push_back(AgentTrayIconDto{L"k1", 0, 0, 0, 0, false, L"", L"", 0, 42, false, 0, false, 1, 1, {1, 2, 3, 4}});
@@ -564,7 +548,6 @@ TEST(DesktopAgentTest, OpTrackerNoReplaySyncBarsAndAckState)
     std::atomic_int syncCount{0};
     std::atomic_int sendCount{0};
     std::atomic_int uncertainCount{0};
-    std::atomic_bool seenOpId{false};
 
     MockCmdServer mockCmd(
         cmdPipe, selfPid, gen,
@@ -573,7 +556,6 @@ TEST(DesktopAgentTest, OpTrackerNoReplaySyncBarsAndAckState)
                 reply.ok = (syncCount.fetch_add(1) + 1 >= 2);
             } else if (cmd.type == AgentCommandType::TraySend && cmd.key == L"icon1") {
                 sendCount.fetch_add(1);
-                seenOpId.store(cmd.opId != 0);
                 return false; // Drop after write without replying.
             } else if (cmd.type == AgentCommandType::TraySend) {
                 uncertainCount.fetch_add(1);
@@ -595,8 +577,8 @@ TEST(DesktopAgentTest, OpTrackerNoReplaySyncBarsAndAckState)
     client.SyncDropBars(bars);
     EXPECT_EQ(syncCount.load(), 2) << "SyncDropBars retried after failure and skipped once confirmed";
     EXPECT_EQ(client.Send(L"", tray::HostAction::Left, POINT{5, 5}), HostSendStatus::NotSent) << "empty-key TraySend fails pre-write as NotSent";
-    EXPECT_TRUE(client.Send(L"icon1", tray::HostAction::Left, POINT{5, 5}) == HostSendStatus::Unknown && sendCount.load() == 1 && seenOpId.load())
-        << "TraySend sets opId, never auto-replays, and returns Unknown when server drops after write";
+    EXPECT_TRUE(client.Send(L"icon1", tray::HostAction::Left, POINT{5, 5}) == HostSendStatus::Unknown && sendCount.load() == 1)
+        << "TraySend never auto-replays, and returns Unknown when server drops after write";
 
     // Verify TrayModel::ClickHosted skips Explorer fallback on HostSendStatus::Unknown.
     TrayModel model(nullptr, 0);
@@ -640,19 +622,6 @@ TEST(DesktopAgentTest, LaunchedProcessMatchAndReject)
         if (cli.get() != INVALID_HANDLE_VALUE && cli && srvGuard.th.joinable())
             srvGuard.th.join();
     }
-
-    HANDLE dupSelfRaw = nullptr;
-    DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &dupSelfRaw, 0, FALSE, DUPLICATE_SAME_ACCESS);
-    const winrt::handle dupSelf{dupSelfRaw};
-    EXPECT_TRUE(dupSelf && selfPeer.valid && VerifyLaunchedProcessMatchesPeer(dupSelf.get(), selfPeer))
-        << "VerifyLaunchedProcessMatchesPeer accepts matching process handle";
-    EXPECT_FALSE(VerifyLaunchedProcessMatchesPeer(nullptr, selfPeer)) << "VerifyLaunchedProcessMatchesPeer rejects null handle";
-    AgentPeerIdentity wrongPidPeer = selfPeer;
-    AgentPeerIdentity wrongTimePeer = selfPeer;
-    wrongPidPeer.pid = selfPeer.pid + 1;
-    wrongTimePeer.creationTime.dwLowDateTime ^= 1U;
-    EXPECT_TRUE(!VerifyLaunchedProcessMatchesPeer(dupSelf.get(), wrongPidPeer) && !VerifyLaunchedProcessMatchesPeer(dupSelf.get(), wrongTimePeer))
-        << "VerifyLaunchedProcessMatchesPeer rejects mismatched PID and creation time";
 
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
@@ -729,7 +698,7 @@ TEST(DesktopAgentTest, HostSyncDropBarsFailurePropagates)
     ASSERT_TRUE(pipe.get() != INVALID_HANDLE_VALUE && pipe) << "connected to SyncDropBars failure test host";
     std::string rawReply;
     AgentCommandReply reply;
-    AgentCommandMessage syncCmd{AgentCommandType::SyncDropBars, 0, false, {}, L"", tray::HostAction::Left, {}, {}, {{1, RECT{0, 0, 100, 40}, true}}};
+    AgentCommandMessage syncCmd{AgentCommandType::SyncDropBars, false, {}, L"", tray::HostAction::Left, {}, {}, {{1, RECT{0, 0, 100, 40}, true}}};
     EXPECT_TRUE(SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(syncCmd), rawReply, 2000) && ValidateAndParseAgentCommandReply(rawReply, reply) &&
                 !reply.ok && reply.error == L"overlay_sync_failed")
         << "SyncDropBars overlay failure propagates";

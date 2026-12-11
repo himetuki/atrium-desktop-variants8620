@@ -408,8 +408,6 @@ std::string SerializeAgentCommand(const AgentCommandMessage& msg)
         break;
     }
     }
-    if (msg.opId != 0)
-        SetStr(o, L"opId", std::to_wstring(msg.opId));
     return JsonStringify(o);
 }
 
@@ -422,8 +420,6 @@ bool ValidateAndParseAgentCommand(const std::string& raw, AgentCommandMessage& o
     if (!json::JsonObject::TryParse(Widen(raw), o) || !ReadString(o, L"cmd", cmd, 64) || cmd.empty())
         return false;
     out = {};
-    if (!ReadUint64(o, L"opId", out.opId, false))
-        return false;
     if (cmd == L"ping")
         return out.type = AgentCommandType::Ping, true;
     if (cmd == L"quit")
@@ -453,8 +449,6 @@ std::string SerializeAgentCommandReply(const AgentCommandReply& reply)
         SetBool(o, L"higherIntegrity", true);
     if (!reply.error.empty())
         SetStr(o, L"error", reply.error);
-    if (!reply.nonce.empty())
-        SetStr(o, L"nonce", reply.nonce);
     return JsonStringify(o);
 }
 
@@ -469,7 +463,7 @@ bool ValidateAndParseAgentCommandReply(const std::string& raw, AgentCommandReply
     std::wstring statusText;
     if (!ReadBool(o, L"ok", out.ok) || !ReadInt(o, L"pid", out.pid, false) || !ReadUint64(o, L"generation", out.generation, false) ||
         !ReadBool(o, L"higherIntegrity", out.higherIntegrity, false) || !ReadString(o, L"error", out.error, kMaxAgentPathLength, false) ||
-        !ReadString(o, L"nonce", out.nonce, 128, false) || !ReadString(o, L"status", statusText, 64, false)) {
+        !ReadString(o, L"status", statusText, 64, false)) {
         return false;
     }
     return statusText.empty() || FromWire(kSendStatusMap, statusText, out.sendStatus);
@@ -502,8 +496,6 @@ std::string SerializeAgentEvent(const AgentEventMessage& msg)
         break;
     }
     }
-    if (msg.opId != 0)
-        SetStr(o, L"opId", std::to_wstring(msg.opId));
     return JsonStringify(o);
 }
 
@@ -514,7 +506,7 @@ bool ValidateAndParseAgentEvent(const std::string& raw, AgentEventMessage& out)
     json::JsonObject o{nullptr};
     std::wstring evt;
     out = {};
-    if (!json::JsonObject::TryParse(Widen(raw), o) || !ReadString(o, L"evt", evt, 64) || evt.empty() || !ReadUint64(o, L"opId", out.opId, false))
+    if (!json::JsonObject::TryParse(Widen(raw), o) || !ReadString(o, L"evt", evt, 64) || evt.empty())
         return false;
     if (evt == L"tray-snapshot")
         return ParseTraySnapshotEvent(o, out);

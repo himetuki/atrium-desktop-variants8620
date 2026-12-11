@@ -45,7 +45,6 @@ public:
 private:
     void Run();
     void Serve(HANDLE pipe);
-    bool VerifyClientUser(HANDLE pipe) const;
     std::string Handle(const std::string& request);
 
     HWND host_;

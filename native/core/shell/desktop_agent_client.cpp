@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <iterator>
-#include <set>
 #include <utility>
 
 namespace atrium {
@@ -32,11 +31,10 @@ void SignalActiveEvtPipeCancel(std::mutex& mutex, HANDLE& pipe, HANDLE& cancelEv
 }
 
 bool LaunchAgentProcessHandle(const DesktopAgentClientOptions& options, const std::wstring& exePath, const std::wstring& params, winrt::handle& handleOut,
-                              DWORD& pidOut, FILETIME& creationOut)
+                              DWORD& pidOut)
 {
     handleOut = {};
     pidOut = 0;
-    creationOut = {};
     if (options.spawnAgentOverride) {
         DWORD err = 0;
         handleOut.attach(options.spawnAgentOverride(params, err));
@@ -57,14 +55,9 @@ bool LaunchAgentProcessHandle(const DesktopAgentClientOptions& options, const st
         }
         handleOut.attach(result.process);
     }
-    if (!handleOut)
-        return true;
-    pidOut = GetProcessId(handleOut.get());
-    FILETIME ex{}, kt{}, ut{};
-    if (pidOut != 0 && GetProcessTimes(handleOut.get(), &creationOut, &ex, &kt, &ut) != FALSE)
-        return true;
-    Log(L"desktop agent client: launched process handle missing queryable identity");
-    return false;
+    if (handleOut)
+        pidOut = GetProcessId(handleOut.get());
+    return true;
 }
 
 } // namespace
@@ -114,27 +107,15 @@ void DesktopAgentClient::Shutdown()
     }
 }
 
-bool DesktopAgentClient::Hosting() const
-{
-    std::lock_guard lock(stateMutex_);
-    return hosting_ && activeAgentPid_ != 0 && activeAgentEpoch_ != 0 && desiredHostingSeq_ == confirmedHostingSeq_ &&
-           confirmedHostingEpoch_ == activeAgentEpoch_;
-}
+bool DesktopAgentClient::Hosting() const { return HostingSynced(true); }
 
+// Whether the agent hosts the tray as asked: when off, no agent hosts it either.
 bool DesktopAgentClient::HostingSynced(bool on) const
 {
     std::lock_guard lock(stateMutex_);
-    if (on) {
-        return hosting_ && activeAgentPid_ != 0 && activeAgentEpoch_ != 0 && desiredHostingSeq_ == confirmedHostingSeq_ &&
-               confirmedHostingEpoch_ == activeAgentEpoch_;
-    }
-    if (hosting_)
+    if (hosting_ != on)
         return false;
-    if (activeAgentPid_ == 0 || activeAgentEpoch_ == 0)
-        return true;
-    if (confirmedHostingEpoch_ != activeAgentEpoch_ && attemptedHostingEpoch_ != activeAgentEpoch_)
-        return true;
-    return confirmedHostingEpoch_ == activeAgentEpoch_ && desiredHostingSeq_ == confirmedHostingSeq_;
+    return on ? activeAgentPid_ != 0 && hostingSent_ : activeAgentPid_ == 0 || hostingSent_;
 }
 
 std::vector<HostIcon> DesktopAgentClient::Icons() const
@@ -171,12 +152,10 @@ void DesktopAgentClient::SetTrayHosting(bool on)
 {
     {
         std::lock_guard lock(stateMutex_);
-        if (hosting_ == on && activeAgentPid_ != 0 && activeAgentEpoch_ != 0 && desiredHostingSeq_ == confirmedHostingSeq_ &&
-            confirmedHostingEpoch_ == activeAgentEpoch_) {
+        if (hosting_ == on && hostingSent_)
             return;
-        }
         hosting_ = on;
-        ++desiredHostingSeq_;
+        hostingSent_ = false;
         if (!on) {
             icons_.clear();
             imageCache_.clear();
@@ -184,8 +163,7 @@ void DesktopAgentClient::SetTrayHosting(bool on)
             yieldReason_ = TrayHostYieldReason::None;
         }
     }
-    if (agentPid_.load() != 0)
-        FlushTrayHosting();
+    FlushDesiredState();
     if (!on) {
         if (callbacks_.onTrayChanged)
             callbacks_.onTrayChanged();
@@ -200,7 +178,7 @@ HostSendStatus DesktopAgentClient::Send(const std::wstring& key, tray::HostActio
         *higherIntegrityOut = false;
     if (key.empty() || agentPid_.load() == 0)
         return HostSendStatus::NotSent;
-    AgentCommandMessage cmd{AgentCommandType::TraySend, nextOpId_.fetch_add(1), false, {}, key, action, at, cell};
+    AgentCommandMessage cmd{AgentCommandType::TraySend, false, {}, key, action, at, cell};
     AgentCommandReply reply;
     const SendCommandOutcome outcome = SendCommand(cmd, &reply, kCmdTimeoutMs);
     if (outcome == SendCommandOutcome::RejectedBeforeWrite)
@@ -218,7 +196,7 @@ void DesktopAgentClient::Hover(const std::wstring& key, POINT at, RECT cell)
 {
     if (agentPid_.load() == 0)
         return;
-    AgentCommandMessage cmd{AgentCommandType::TrayHover, 0, false, {}, key, tray::HostAction::Left, at, cell};
+    AgentCommandMessage cmd{AgentCommandType::TrayHover, false, {}, key, tray::HostAction::Left, at, cell};
     SendCommand(cmd, nullptr, kFastCmdTimeoutMs);
 }
 
@@ -226,131 +204,62 @@ void DesktopAgentClient::SetPlaces(RECT anchor)
 {
     {
         std::lock_guard lock(stateMutex_);
-        if (hasAnchor_ && EqualRect(&anchor_, &anchor) && activeAgentPid_ != 0 && activeAgentEpoch_ != 0 && desiredAnchorSeq_ == confirmedAnchorSeq_ &&
-            confirmedAnchorEpoch_ == activeAgentEpoch_) {
+        if (hasAnchor_ && EqualRect(&anchor_, &anchor) && anchorSent_)
             return;
-        }
         hasAnchor_ = true;
         anchor_ = anchor;
-        ++desiredAnchorSeq_;
+        anchorSent_ = false;
     }
-    if (agentPid_.load() != 0)
-        FlushPlaces();
+    FlushDesiredState();
 }
 
 void DesktopAgentClient::SyncDropBars(const std::vector<AgentBarRect>& bars)
 {
     {
         std::lock_guard lock(stateMutex_);
-        if (bars == desiredDropBars_ && activeAgentPid_ != 0 && activeAgentEpoch_ != 0 && desiredDropBarsSeq_ == confirmedDropBarsSeq_ &&
-            confirmedDropBarsEpoch_ == activeAgentEpoch_) {
+        if (bars == dropBars_ && dropBarsSent_)
             return;
-        }
-        desiredDropBars_ = bars;
-        ++desiredDropBarsSeq_;
+        dropBars_ = bars;
+        dropBarsSent_ = false;
     }
-    if (agentPid_.load() != 0)
-        FlushDropBars();
+    FlushDesiredState();
 }
 
-template<class PullFn, class CommitFn> void DesktopAgentClient::FlushDesiredLoop(DWORD timeoutMs, PullFn&& pull, CommitFn&& commit)
+// Sends what the agent does not have yet, one part at a time; a part changed meanwhile is sent again.
+void DesktopAgentClient::FlushDesiredState()
 {
     std::lock_guard sendLock(desiredStateSendMutex_);
     for (;;) {
         AgentCommandMessage cmd;
-        uint64_t seq = 0, epoch = 0;
+        DWORD pid = 0;
         {
             std::lock_guard lock(stateMutex_);
-            if (agentPid_.load() == 0 || activeAgentPid_ == 0 || activeAgentEpoch_ == 0)
+            pid = activeAgentPid_;
+            if (pid == 0)
                 return;
-            epoch = activeAgentEpoch_;
-            if (!pull(cmd, seq, epoch))
+            if (!hostingSent_)
+                cmd.type = AgentCommandType::SetTrayHosting, cmd.hosting = hosting_;
+            else if (!anchorSent_)
+                cmd.type = AgentCommandType::SetTrayPlaces, cmd.anchor = anchor_;
+            else if (!dropBarsSent_)
+                cmd.type = AgentCommandType::SyncDropBars, cmd.bars = dropBars_;
+            else
                 return;
         }
         AgentCommandReply reply;
-        if (SendCommand(cmd, &reply, timeoutMs, epoch) != SendCommandOutcome::Succeeded || !reply.ok)
+        const DWORD timeoutMs = cmd.type == AgentCommandType::SetTrayHosting ? kCmdTimeoutMs : kFastCmdTimeoutMs;
+        if (SendCommand(cmd, &reply, timeoutMs) != SendCommandOutcome::Succeeded || !reply.ok)
             return;
         std::lock_guard lock(stateMutex_);
-        if (activeAgentPid_ == 0 || activeAgentEpoch_ != epoch)
+        if (activeAgentPid_ != pid)
             return;
-        commit(seq, epoch);
+        if (cmd.type == AgentCommandType::SetTrayHosting)
+            hostingSent_ = cmd.hosting == hosting_;
+        else if (cmd.type == AgentCommandType::SetTrayPlaces)
+            anchorSent_ = EqualRect(&cmd.anchor, &anchor_) != FALSE;
+        else
+            dropBarsSent_ = cmd.bars == dropBars_;
     }
-}
-
-void DesktopAgentClient::FlushTrayHosting()
-{
-    FlushDesiredLoop(
-        kCmdTimeoutMs,
-        [this](AgentCommandMessage& cmd, uint64_t& seq, uint64_t epoch) {
-            if (desiredHostingSeq_ == confirmedHostingSeq_ && confirmedHostingEpoch_ == epoch)
-                return false;
-            if (!hosting_ && confirmedHostingEpoch_ != epoch && attemptedHostingEpoch_ != epoch) {
-                confirmedHostingSeq_ = desiredHostingSeq_;
-                confirmedHostingEpoch_ = epoch;
-                return false;
-            }
-            attemptedHostingEpoch_ = epoch;
-            cmd.type = AgentCommandType::SetTrayHosting;
-            cmd.hosting = hosting_;
-            seq = desiredHostingSeq_;
-            return true;
-        },
-        [this](uint64_t seq, uint64_t epoch) {
-            if (confirmedHostingEpoch_ != epoch || seq > confirmedHostingSeq_) {
-                confirmedHostingSeq_ = seq;
-                confirmedHostingEpoch_ = epoch;
-            }
-        });
-}
-
-void DesktopAgentClient::FlushPlaces()
-{
-    FlushDesiredLoop(
-        kFastCmdTimeoutMs,
-        [this](AgentCommandMessage& cmd, uint64_t& seq, uint64_t epoch) {
-            if (!hasAnchor_ || (desiredAnchorSeq_ == confirmedAnchorSeq_ && confirmedAnchorEpoch_ == epoch))
-                return false;
-            cmd.type = AgentCommandType::SetTrayPlaces;
-            cmd.anchor = anchor_;
-            seq = desiredAnchorSeq_;
-            return true;
-        },
-        [this](uint64_t seq, uint64_t epoch) {
-            if (confirmedAnchorEpoch_ != epoch || seq > confirmedAnchorSeq_) {
-                confirmedAnchorSeq_ = seq;
-                confirmedAnchorEpoch_ = epoch;
-            }
-        });
-}
-
-void DesktopAgentClient::FlushDropBars()
-{
-    std::vector<AgentBarRect> sentBars;
-    FlushDesiredLoop(
-        kFastCmdTimeoutMs,
-        [this, &sentBars](AgentCommandMessage& cmd, uint64_t& seq, uint64_t epoch) {
-            if (desiredDropBars_.empty() && confirmedDropBarsEpoch_ != epoch && attemptedDropBarsEpoch_ != epoch) {
-                confirmedDropBars_.clear();
-                confirmedDropBarsSeq_ = desiredDropBarsSeq_;
-                confirmedDropBarsEpoch_ = epoch;
-                return false;
-            }
-            if (desiredDropBarsSeq_ == confirmedDropBarsSeq_ && confirmedDropBarsEpoch_ == epoch)
-                return false;
-            attemptedDropBarsEpoch_ = epoch;
-            cmd.type = AgentCommandType::SyncDropBars;
-            cmd.bars = desiredDropBars_;
-            sentBars = cmd.bars;
-            seq = desiredDropBarsSeq_;
-            return true;
-        },
-        [this, &sentBars](uint64_t seq, uint64_t epoch) {
-            if (confirmedDropBarsEpoch_ != epoch || seq > confirmedDropBarsSeq_) {
-                confirmedDropBars_ = std::move(sentBars);
-                confirmedDropBarsSeq_ = seq;
-                confirmedDropBarsEpoch_ = epoch;
-            }
-        });
 }
 
 void DesktopAgentClient::CloseCmdPipeLocked()
@@ -359,22 +268,17 @@ void DesktopAgentClient::CloseCmdPipeLocked()
         CloseHandle(cmdPipe_);
         cmdPipe_ = INVALID_HANDLE_VALUE;
     }
-    cmdPipeEpoch_ = 0;
 }
 
-bool DesktopAgentClient::EnsureCmdPipeConnectedLocked(DWORD timeoutMs, uint64_t requiredEpoch)
+bool DesktopAgentClient::EnsureCmdPipeConnectedLocked(DWORD timeoutMs)
 {
     DWORD expectedPid = 0;
-    FILETIME expectedCreation{};
-    uint64_t expectedEpoch = 0;
     {
         std::lock_guard stateLock(stateMutex_);
         expectedPid = activeAgentPid_;
-        expectedCreation = activeAgentCreationTime_;
-        expectedEpoch = activeAgentEpoch_;
     }
     const std::wstring exePath = ModulePath();
-    if (expectedPid == 0 || expectedEpoch == 0 || (requiredEpoch != 0 && expectedEpoch != requiredEpoch) || exePath.empty())
+    if (expectedPid == 0 || exePath.empty())
         return false;
     HANDLE pipe = ConnectSameUserPipeClient(cmdPipeName_, timeoutMs, quitEvent_);
     if (pipe == INVALID_HANDLE_VALUE)
@@ -382,23 +286,16 @@ bool DesktopAgentClient::EnsureCmdPipeConnectedLocked(DWORD timeoutMs, uint64_t 
     const bool requireNonElevated = !options_.allowSameProcessPeer && !options_.allowElevatedTestPeer && options_.launchSupervisor && IsElevatedProcess();
     AgentPeerIdentity peer;
     if (!VerifyNamedPipePeerProcess(pipe, false, exePath, requireNonElevated, peer) || (!options_.allowSameProcessPeer && peer.pid == GetCurrentProcessId()) ||
-        peer.pid != expectedPid || CompareFileTime(&peer.creationTime, &expectedCreation) != 0) {
+        peer.pid != expectedPid) {
         Log(L"desktop agent client: rejected reconnected Cmd peer pid=%lu (expected %lu)", peer.pid, expectedPid);
         CloseHandle(pipe);
         return false;
     }
-    std::lock_guard stateLock(stateMutex_);
-    if (activeAgentPid_ != expectedPid || activeAgentEpoch_ != expectedEpoch) {
-        CloseHandle(pipe);
-        return false;
-    }
     cmdPipe_ = pipe;
-    cmdPipeEpoch_ = expectedEpoch;
     return true;
 }
 
-DesktopAgentClient::SendCommandOutcome DesktopAgentClient::SendCommand(const AgentCommandMessage& cmd, AgentCommandReply* replyOut, DWORD timeoutMs,
-                                                                       uint64_t requiredEpoch)
+DesktopAgentClient::SendCommandOutcome DesktopAgentClient::SendCommand(const AgentCommandMessage& cmd, AgentCommandReply* replyOut, DWORD timeoutMs)
 {
     if (replyOut)
         *replyOut = {};
@@ -413,14 +310,7 @@ DesktopAgentClient::SendCommandOutcome DesktopAgentClient::SendCommand(const Age
     for (int attempt = 0; attempt < maxAttempts; ++attempt) {
         if (WaitForSingleObject(quitEvent_, 0) != WAIT_TIMEOUT)
             break;
-        if (requiredEpoch != 0) {
-            std::lock_guard stateLock(stateMutex_);
-            if (activeAgentPid_ == 0 || activeAgentEpoch_ != requiredEpoch)
-                break;
-        }
-        if (cmdPipe_ != INVALID_HANDLE_VALUE && requiredEpoch != 0 && cmdPipeEpoch_ != requiredEpoch)
-            break;
-        if (cmdPipe_ == INVALID_HANDLE_VALUE && !EnsureCmdPipeConnectedLocked(timeoutMs, requiredEpoch))
+        if (cmdPipe_ == INVALID_HANDLE_VALUE && !EnsureCmdPipeConnectedLocked(timeoutMs))
             break;
         std::string rawReply;
         AgentCommandReply parsed;
@@ -464,40 +354,36 @@ void DesktopAgentClient::EvtServerLoop()
     winrt::uninit_apartment();
 }
 
-bool DesktopAgentClient::IsEvtEpochValidLocked(uint64_t verifiedEpoch) const
+bool DesktopAgentClient::IsActivePeerLocked(DWORD peerPid) const
 {
-    return options_.allowUnboundTestEvtPeer || (activeAgentPid_ != 0 && verifiedEpoch != 0 && activeAgentEpoch_ == verifiedEpoch);
+    return options_.allowUnboundTestEvtPeer || (activeAgentPid_ != 0 && activeAgentPid_ == peerPid);
 }
 
-bool DesktopAgentClient::VerifyEvtPeer(HANDLE pipe, uint64_t& verifiedEpochOut)
+bool DesktopAgentClient::VerifyEvtPeer(HANDLE pipe, DWORD& peerPidOut)
 {
+    peerPidOut = 0;
     if (options_.allowUnboundTestEvtPeer) {
         if (!VerifyNamedPipeClientSameUser(pipe)) {
             Log(L"desktop agent client: rejected Evt client with mismatched user SID");
             return false;
         }
-        verifiedEpochOut = 0;
         return true;
     }
     DWORD expectedPid = 0;
-    FILETIME expectedCreation{};
     {
         std::lock_guard lock(stateMutex_);
         expectedPid = activeAgentPid_;
-        expectedCreation = activeAgentCreationTime_;
-        verifiedEpochOut = activeAgentEpoch_;
     }
     const std::wstring exePath = ModulePath();
     const bool requireNonElevated = !options_.allowSameProcessPeer && !options_.allowElevatedTestPeer && options_.launchSupervisor && IsElevatedProcess();
     AgentPeerIdentity peer;
-    if (expectedPid == 0 || verifiedEpochOut == 0 || exePath.empty() || !VerifyNamedPipePeerProcess(pipe, true, exePath, requireNonElevated, peer) ||
-        (!options_.allowSameProcessPeer && peer.pid == GetCurrentProcessId()) || peer.pid != expectedPid ||
-        CompareFileTime(&peer.creationTime, &expectedCreation) != 0) {
+    if (expectedPid == 0 || exePath.empty() || !VerifyNamedPipePeerProcess(pipe, true, exePath, requireNonElevated, peer) ||
+        (!options_.allowSameProcessPeer && peer.pid == GetCurrentProcessId()) || peer.pid != expectedPid) {
         Log(L"desktop agent client: rejected Evt client pid=%lu (expected %lu)", peer.pid, expectedPid);
         return false;
     }
-    std::lock_guard lock(stateMutex_);
-    return activeAgentPid_ == expectedPid && activeAgentEpoch_ == verifiedEpochOut;
+    peerPidOut = peer.pid;
+    return true;
 }
 
 bool DesktopAgentClient::ServeEvtPipe(HANDLE pipe)
@@ -546,7 +432,7 @@ bool DesktopAgentClient::ServeEvtPipe(HANDLE pipe)
         HANDLE pipe;
     } activeGuard{activeEvtPipeMutex_, activeEvtPipe_, activeEvtCancelEvent_, pipe};
     bool verified = false;
-    uint64_t verifiedEpoch = 0;
+    DWORD peerPid = 0;
     while (WaitForSingleObject(connCancel.get(), 0) == WAIT_TIMEOUT && WaitForSingleObject(quitEvent_, 0) == WAIT_TIMEOUT) {
         std::string raw;
         bool disconnected = false;
@@ -558,7 +444,7 @@ bool DesktopAgentClient::ServeEvtPipe(HANDLE pipe)
             break;
         }
         if (!verified) {
-            if (!VerifyEvtPeer(pipe, verifiedEpoch))
+            if (!VerifyEvtPeer(pipe, peerPid))
                 break;
             verified = true;
         }
@@ -570,10 +456,10 @@ bool DesktopAgentClient::ServeEvtPipe(HANDLE pipe)
         } else {
             if (options_.onBeforeHandleEventForTest)
                 options_.onBeforeHandleEventForTest();
-            bool epochValid = true;
-            reply = HandleEvent(evt, verifiedEpoch, epochValid);
-            if (!epochValid) {
-                logEvtError(L"epoch invalid type", static_cast<unsigned long long>(evt.type));
+            bool active = true;
+            reply = HandleEvent(evt, peerPid, active);
+            if (!active) {
+                logEvtError(L"stale agent event type", static_cast<unsigned long long>(evt.type));
                 break;
             }
         }
@@ -585,12 +471,9 @@ bool DesktopAgentClient::ServeEvtPipe(HANDLE pipe)
     return true;
 }
 
-bool DesktopAgentClient::ApplyTraySnapshot(const AgentTraySnapshot& snapshot, uint64_t verifiedEpoch, bool& yieldChangedOut)
+bool DesktopAgentClient::ApplyTraySnapshotLocked(const AgentTraySnapshot& snapshot)
 {
-    std::lock_guard lock(stateMutex_);
-    if (!IsEvtEpochValidLocked(verifiedEpoch))
-        return false;
-    yieldChangedOut = (yielded_ != snapshot.yielded) || (yieldReason_ != snapshot.yieldReason);
+    const bool yieldChanged = (yielded_ != snapshot.yielded) || (yieldReason_ != snapshot.yieldReason);
     yielded_ = snapshot.yielded;
     yieldReason_ = snapshot.yieldReason;
     std::map<uint64_t, std::shared_ptr<const IconImage>> nextCache;
@@ -610,94 +493,61 @@ bool DesktopAgentClient::ApplyTraySnapshot(const AgentTraySnapshot& snapshot, ui
     std::ranges::sort(nextIcons, [](const CachedIcon& a, const CachedIcon& b) { return a.icon.added < b.icon.added; });
     imageCache_ = std::move(nextCache);
     icons_ = std::move(nextIcons);
-    return true;
+    return yieldChanged;
 }
 
-AgentEventReply DesktopAgentClient::HandleEvent(const AgentEventMessage& evt, uint64_t verifiedEpoch, bool& epochValidOut)
+// Events of an agent that is no longer the one running are refused (activeOut false).
+AgentEventReply DesktopAgentClient::HandleEvent(const AgentEventMessage& evt, DWORD peerPid, bool& activeOut)
 {
-    epochValidOut = true;
     AgentEventReply reply;
     reply.ok = true;
-    switch (evt.type) {
-    case AgentEventType::TraySnapshot: {
-        bool yieldChanged = false;
-        if (!ApplyTraySnapshot(evt.snapshot, verifiedEpoch, yieldChanged)) {
-            epochValidOut = false;
+    bool yieldChanged = false;
+    {
+        std::lock_guard lock(stateMutex_);
+        activeOut = IsActivePeerLocked(peerPid);
+        if (!activeOut) {
             reply.ok = false;
             return reply;
         }
-        if (callbacks_.onTrayChanged)
-            callbacks_.onTrayChanged();
-        if (yieldChanged && callbacks_.onYieldChanged)
-            callbacks_.onYieldChanged();
-        return reply;
-    }
-    case AgentEventType::TrayYield: {
-        bool yieldChanged = false;
-        {
-            std::lock_guard lock(stateMutex_);
-            if (!IsEvtEpochValidLocked(verifiedEpoch)) {
-                epochValidOut = false;
-                reply.ok = false;
-                return reply;
-            }
+        if (evt.type == AgentEventType::TraySnapshot)
+            yieldChanged = ApplyTraySnapshotLocked(evt.snapshot);
+        else if (evt.type == AgentEventType::TrayYield) {
             yieldChanged = (yielded_ != evt.yielded) || (yieldReason_ != evt.yieldReason);
             yielded_ = evt.yielded;
             yieldReason_ = evt.yieldReason;
         }
-        if (yieldChanged && callbacks_.onYieldChanged)
-            callbacks_.onYieldChanged();
-        return reply;
     }
+    switch (evt.type) {
+    case AgentEventType::TraySnapshot:
+        if (callbacks_.onTrayChanged)
+            callbacks_.onTrayChanged();
+        break;
+    case AgentEventType::TrayYield: break;
     case AgentEventType::DragOver:
-    case AgentEventType::DragLeave:
-    case AgentEventType::Drop: {
-        {
-            std::lock_guard lock(stateMutex_);
-            if (!IsEvtEpochValidLocked(verifiedEpoch)) {
-                epochValidOut = false;
-                reply.ok = false;
-                return reply;
-            }
-            if (evt.type == AgentEventType::Drop && evt.opId != 0 && !seenDropOps_.MarkSeenIfNew(evt.opId)) {
-                reply.allow = false;
-                return reply;
-            }
-        }
-        if (evt.type == AgentEventType::DragOver && (callbacks_.onDragOverEpoch || callbacks_.onDragOver)) {
-            const AgentDragOverResult res = callbacks_.onDragOverEpoch ? callbacks_.onDragOverEpoch(evt.pt, verifiedEpoch) : callbacks_.onDragOver(evt.pt);
+        if (callbacks_.onDragOver) {
+            const AgentDragOverResult res = callbacks_.onDragOver(evt.pt);
             reply.allow = res.allow;
             reply.key = res.key;
-        } else if (evt.type == AgentEventType::DragLeave) {
-            if (callbacks_.onDragLeaveEpoch)
-                callbacks_.onDragLeaveEpoch(verifiedEpoch);
-            else if (callbacks_.onDragLeave)
-                callbacks_.onDragLeave();
-        } else if (evt.type == AgentEventType::Drop) {
-            if (callbacks_.onDropFilesAcceptedEpoch)
-                reply.allow = callbacks_.onDropFilesAcceptedEpoch(evt.key, evt.paths, verifiedEpoch);
-            else if (callbacks_.onDropFilesAccepted)
-                reply.allow = callbacks_.onDropFilesAccepted(evt.key, evt.paths);
-            else if (callbacks_.onDropFiles) {
-                callbacks_.onDropFiles(evt.key, evt.paths);
-                reply.allow = true;
-            }
         }
-        return reply;
+        break;
+    case AgentEventType::DragLeave:
+        if (callbacks_.onDragLeave)
+            callbacks_.onDragLeave();
+        break;
+    case AgentEventType::Drop: reply.allow = callbacks_.onDropFiles && callbacks_.onDropFiles(evt.key, evt.paths); break;
     }
-    }
+    if (yieldChanged && callbacks_.onYieldChanged)
+        callbacks_.onYieldChanged();
     return reply;
 }
 
+// The launched agent (while its handle is open its pid is not reused) answering a Ping becomes the active one.
 std::optional<DesktopAgentClient::AttachedPeer> DesktopAgentClient::TryAttachCmdPeer(HANDLE pipe, const LaunchedProcess& launched)
 {
     AgentPeerIdentity peer;
     winrt::handle verifiedProc;
     if (!VerifyNamedPipePeerProcess(pipe, false, launched.exePath, launched.requireNonElevated, peer, &verifiedProc) ||
-        (!options_.allowSameProcessPeer && peer.pid == GetCurrentProcessId()) ||
-        (!launched.handle && !options_.allowSameProcessPeer && CompareFileTime(&peer.creationTime, &launched.spawnFloor) < 0) ||
-        (launched.handle && (!VerifyLaunchedProcessMatchesPeer(launched.handle, peer) || peer.pid != launched.pid ||
-                             CompareFileTime(&peer.creationTime, &launched.creation) != 0))) {
+        (!options_.allowSameProcessPeer && peer.pid == GetCurrentProcessId()) || (launched.handle && peer.pid != launched.pid)) {
         Log(L"desktop agent client: rejected Cmd pipe peer pid=%lu", peer.pid);
         CloseHandle(pipe);
         return AttachedPeer{.rejected = true};
@@ -708,24 +558,20 @@ std::optional<DesktopAgentClient::AttachedPeer> DesktopAgentClient::TryAttachCmd
     AgentCommandReply reply;
     const bool pingOk =
         SendPipeRequestOverlapped(pipe, SerializeAgentCommand(ping), rawPingReply, 200, quitEvent_) && ValidateAndParseAgentCommandReply(rawPingReply, reply);
-    const bool nonceOk = options_.allowSameProcessPeer ? (reply.nonce.empty() || reply.nonce == launched.spawnNonce) :
-                                                         (!reply.nonce.empty() && reply.nonce == launched.spawnNonce);
-    if (pingOk && reply.ok && reply.pid == peer.pid && (generation_ == 0 || reply.generation == generation_) && nonceOk) {
-        {
-            std::lock_guard pipeLock(cmdPipeMutex_);
-            CloseCmdPipeLocked();
-            std::lock_guard lock(stateMutex_);
-            activeAgentPid_ = peer.pid;
-            activeAgentCreationTime_ = peer.creationTime;
-            ++activeAgentEpoch_;
-            cmdPipe_ = pipe;
-            cmdPipeEpoch_ = activeAgentEpoch_;
-        }
+    if (pingOk && reply.ok && reply.pid == peer.pid && (generation_ == 0 || reply.generation == generation_)) {
+        std::lock_guard pipeLock(cmdPipeMutex_);
+        CloseCmdPipeLocked();
+        cmdPipe_ = pipe;
+        std::lock_guard lock(stateMutex_);
+        activeAgentPid_ = peer.pid;
+        hostingSent_ = !hosting_;
+        anchorSent_ = !hasAnchor_;
+        dropBarsSent_ = dropBars_.empty();
         return AttachedPeer{.proc = std::move(verifiedProc), .pid = peer.pid};
     }
     CloseHandle(pipe);
     if (pingOk) {
-        Log(L"desktop agent client: rejected Cmd pipe peer pid=%lu due to Ping identity/nonce mismatch", peer.pid);
+        Log(L"desktop agent client: rejected Cmd pipe peer pid=%lu due to Ping identity mismatch", peer.pid);
         return AttachedPeer{.rejected = true};
     }
     return std::nullopt;
@@ -739,12 +585,9 @@ bool DesktopAgentClient::SpawnAndConnect(winrt::handle& procOut, DWORD& pidOut)
     launched.exePath = ModulePath();
     if (launched.exePath.empty())
         return false;
-    launched.spawnNonce = GenerateAgentSpawnNonce();
-    const std::wstring params = L"--desktop-agent " + std::to_wstring(corePid_) + L" --agent-gen " + std::to_wstring(generation_) + DataDirectoryArgs() +
-                                L" --agent-nonce " + launched.spawnNonce;
-    launched.spawnFloor = ComputeSpawnFloor();
+    const std::wstring params = L"--desktop-agent " + std::to_wstring(corePid_) + L" --agent-gen " + std::to_wstring(generation_) + DataDirectoryArgs();
     winrt::handle launchedHandle;
-    if (!LaunchAgentProcessHandle(options_, launched.exePath, params, launchedHandle, launched.pid, launched.creation))
+    if (!LaunchAgentProcessHandle(options_, launched.exePath, params, launchedHandle, launched.pid))
         return false;
     launched.handle = launchedHandle.get();
     launched.requireNonElevated = !options_.allowSameProcessPeer && !options_.allowElevatedTestPeer && options_.launchSupervisor && IsElevatedProcess();
@@ -775,13 +618,6 @@ bool DesktopAgentClient::SpawnAndConnect(winrt::handle& procOut, DWORD& pidOut)
     return false;
 }
 
-void DesktopAgentClient::ReplayDesiredState()
-{
-    FlushTrayHosting();
-    FlushPlaces();
-    FlushDropBars();
-}
-
 void DesktopAgentClient::ClearAgentStateOnExit()
 {
     {
@@ -792,27 +628,12 @@ void DesktopAgentClient::ClearAgentStateOnExit()
     {
         std::lock_guard lock(stateMutex_);
         activeAgentPid_ = 0;
-        activeAgentCreationTime_ = {};
-        ++activeAgentEpoch_;
-        confirmedHostingSeq_ = 0;
-        confirmedHostingEpoch_ = 0;
-        attemptedHostingEpoch_ = 0;
-        confirmedAnchorSeq_ = 0;
-        confirmedAnchorEpoch_ = 0;
-        confirmedDropBars_.clear();
-        confirmedDropBarsSeq_ = 0;
-        confirmedDropBarsEpoch_ = 0;
-        attemptedDropBarsEpoch_ = 0;
-        seenDropOps_.Clear();
         hadHostedState = !icons_.empty() || yielded_;
         icons_.clear();
         imageCache_.clear();
         yielded_ = false;
         yieldReason_ = TrayHostYieldReason::None;
         SignalActiveEvtPipeCancel(activeEvtPipeMutex_, activeEvtPipe_, activeEvtCancelEvent_);
-    }
-    {
-        std::unique_lock drainLock(epochActionMutex_);
     }
     agentPid_.store(0);
     if (callbacks_.onAgentPidChanged)
@@ -836,7 +657,7 @@ void DesktopAgentClient::SupervisorLoop()
             agentPid_.store(pid);
             if (callbacks_.onAgentPidChanged)
                 callbacks_.onAgentPidChanged(pid);
-            ReplayDesiredState();
+            FlushDesiredState();
 
             HANDLE waitHandles[2] = {quitEvent_, agentProc.get()};
             for (;;) {

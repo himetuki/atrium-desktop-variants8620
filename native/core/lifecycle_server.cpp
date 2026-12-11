@@ -110,31 +110,6 @@ bool VerifyPipeServerIdentity(HANDLE pipe, DWORD expectedPid, const std::wstring
     return true;
 }
 
-bool VerifyImpersonatedClientSid(HANDLE pipe, const std::wstring& expectedSid)
-{
-    if (!ImpersonateNamedPipeClient(pipe))
-        return false;
-    HANDLE token = nullptr;
-    const bool opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) != FALSE;
-    RevertToSelf();
-    if (!opened)
-        return false;
-    DWORD size = 0;
-    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-    std::vector<BYTE> buffer(size);
-    bool match = false;
-    if (size && GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
-        wchar_t* sidText = nullptr;
-        const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
-        if (ConvertSidToStringSidW(user->User.Sid, &sidText) && sidText) {
-            match = _wcsicmp(sidText, expectedSid.c_str()) == 0;
-            LocalFree(sidText);
-        }
-    }
-    CloseHandle(token);
-    return match;
-}
-
 bool ParseLifecycleReply(const std::string& raw, LifecycleReply& out)
 {
     json::JsonObject o{nullptr};
@@ -265,23 +240,6 @@ void LifecycleServer::Run()
     winrt::uninit_apartment();
 }
 
-bool LifecycleServer::VerifyClientUser(HANDLE pipe) const
-{
-    const auto& self = SelfSecurityContext();
-    if (!self.valid)
-        return false;
-    ULONG clientPid = 0;
-    if (!GetNamedPipeClientProcessId(pipe, &clientPid) || !clientPid)
-        return false;
-    DWORD err = 0;
-    const ProcessSecurityContext client = QueryPidSecurityContext(clientPid, &err);
-    if (client.valid)
-        return _wcsicmp(client.userSid.c_str(), self.userSid.c_str()) == 0;
-    if (err == ERROR_ACCESS_DENIED)
-        return VerifyImpersonatedClientSid(pipe, self.userSid);
-    return false;
-}
-
 void LifecycleServer::Serve(HANDLE pipe)
 {
     PipeDisconnectGuard disconnect{pipe};
@@ -290,11 +248,6 @@ void LifecycleServer::Serve(HANDLE pipe)
         return;
     OVERLAPPED ov{};
     ov.hEvent = event.handle;
-
-    if (!VerifyClientUser(pipe)) {
-        Log(L"lifecycle: rejected client with mismatched or unknown user SID");
-        return;
-    }
 
     std::string message;
     bool disconnected = false;

@@ -117,7 +117,6 @@ struct AppState {
     struct RemoteDragOverState {
         std::mutex mutex;
         uint32_t seq = 0;
-        uint64_t epoch = 0;
         POINT pt{};
         bool done = false;
         bool allow = false;
@@ -157,7 +156,6 @@ struct AppState {
     bool displayChangedWhilePaused = false;
     std::uint32_t gameWatchPid = 0;
     GameWatchPollState gameWatchPoll;
-    TrayStopHandoffState trayStopHandoff;
     HANDLE gameProcess = nullptr;
     HANDLE gameWait = nullptr;
     std::optional<bool> barOn; // the bar module, as last applied
@@ -237,7 +235,7 @@ void SyncDesktopDropBars();
 void UpdateDesktopMonitor(bool notify);
 
 void HandleAgentDragOverMessage(WPARAM w);
-void HandleAgentDragLeaveMessage(WPARAM w);
+void HandleAgentDragLeaveMessage();
 void HandleAgentDropFilesMessage(LPARAM l);
 
 void InitializeSubsystems(HINSTANCE instance, Settings& settings);
