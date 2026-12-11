@@ -267,11 +267,6 @@ private:
     // The strip.
     void Rebuild(bool keepAnchor = true);
     bool Active() const { return enabled_ && !suspended_; }
-    void SuspendStage();
-    void ResumeStage();
-    void ForgetWindowPicture(HWND window);
-    void CollectLiveResumeWindows(const StageDisplaySavedState& state, const std::vector<StageSavedWindow>& stStage,
-                                  std::unordered_map<uintptr_t, StageLiveWindow>& liveValidByHwnd, std::unordered_set<uintptr_t>& otherDesktopHwnds);
     std::vector<Entry> BuildStripEntries() const;
     void Layout();
     void Show();
@@ -343,7 +338,6 @@ private:
     bool enabled_ = false, suspended_ = false, onRight_ = false, autoHide_ = false, minimizeToStrip_ = false, dragMerge_ = true, closeButton_ = true,
          scrollWrap_ = true, avoid_ = true, notFullscreen_ = true;
     StageDisplaySavedState suspendedState_;
-    std::vector<StageSavedWindow> suspendedStage_;
     int closeHot_ = -1, closePressed_ = -1; // the card whose close button is under the pointer, pressed
     BarEdge barEdge_ = BarEdge::Bottom;
     std::unordered_map<HWND, RECT> up_; // the stage's windows up on this screen at the last look, and where (px)

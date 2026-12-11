@@ -168,50 +168,6 @@ TEST(GenieMinimizeTest, FailedSnapshotImmediateFallback)
     EXPECT_FALSE(ShouldRunPendingOnSnapshotFailure(nullptr, nullptr, 42, 42, false));
 }
 
-TEST(GenieMinimizeTest, HigherIntegrityGateCachesAndResets)
-{
-    const HWND window = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x2468));
-    bool integrityChecked = false;
-    bool higherIntegrity = false;
-    int probeCalls = 0;
-
-    auto probeTrue = [&](HWND h) {
-        EXPECT_EQ(h, window);
-        ++probeCalls;
-        return true;
-    };
-    EXPECT_TRUE(CheckHigherIntegrityGate(window, integrityChecked, higherIntegrity, probeTrue));
-    EXPECT_TRUE(integrityChecked);
-    EXPECT_TRUE(higherIntegrity);
-    EXPECT_EQ(probeCalls, 1);
-
-    // Cached result avoids repeated OpenProcess / token probes on Watch() ticks.
-    EXPECT_TRUE(CheckHigherIntegrityGate(window, integrityChecked, higherIntegrity, probeTrue));
-    EXPECT_EQ(probeCalls, 1);
-
-    // Simulating EnsureProcessMeta reset when HWND is reused by another process.
-    integrityChecked = false;
-    higherIntegrity = false;
-    auto probeFalse = [&](HWND h) {
-        EXPECT_EQ(h, window);
-        ++probeCalls;
-        return false;
-    };
-    EXPECT_FALSE(CheckHigherIntegrityGate(window, integrityChecked, higherIntegrity, probeFalse));
-    EXPECT_TRUE(integrityChecked);
-    EXPECT_FALSE(higherIntegrity);
-    EXPECT_EQ(probeCalls, 2);
-
-    // Null HWND never probes.
-    EXPECT_FALSE(CheckHigherIntegrityGate(nullptr, integrityChecked, higherIntegrity, probeTrue));
-    EXPECT_FALSE(ShouldBypassGenieForHigherIntegrity(nullptr, probeTrue));
-    EXPECT_EQ(probeCalls, 2);
-
-    EXPECT_TRUE(ShouldBypassGenieForHigherIntegrity(window, probeTrue));
-    EXPECT_FALSE(ShouldBypassGenieForHigherIntegrity(window, probeFalse));
-    EXPECT_EQ(probeCalls, 4);
-}
-
 TEST(GenieMinimizeTest, SameProcessWindowNotHigherIntegrity)
 {
     const HINSTANCE inst = GetModuleHandleW(nullptr);

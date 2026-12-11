@@ -29,7 +29,6 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 namespace atrium {
@@ -88,123 +87,7 @@ inline bool ShouldRunPendingOnSnapshotFailure(HWND completedWindow, HWND pending
     return !ok && completedWindow != nullptr && completedWindow == pendingWindow && pendingRequestId != 0 && completedRequestId == pendingRequestId;
 }
 
-// Caches higher-integrity isolation state once per process-bound window entry so Watch() skips repeated probes.
-template<class ProbeFn> inline bool CheckHigherIntegrityGate(HWND window, bool& integrityChecked, bool& higherIntegrity, ProbeFn&& probeHigherIntegrity)
-{
-    if (!window)
-        return false;
-    if (!integrityChecked) {
-        higherIntegrity = std::forward<ProbeFn>(probeHigherIntegrity)(window);
-        integrityChecked = true;
-    }
-    return higherIntegrity;
-}
-
-// Returns true when `window` belongs to a higher-integrity process and must bypass Genie immediately.
-template<class ProbeFn> inline bool ShouldBypassGenieForHigherIntegrity(HWND window, ProbeFn&& probeHigherIntegrity)
-{
-    return window != nullptr && std::forward<ProbeFn>(probeHigherIntegrity)(window);
-}
-
 bool IsGenieMinimizableWindow(HWND hwnd);
-
-// Ref-counted DWM transition-disable lease so nested holds/flights preserve the prior DWM state.
-class GenieTransitionLeases {
-public:
-    template<class QueryFn, class SetFn> void Acquire(HWND window, QueryFn&& queryDisabled, SetFn&& setDisabled)
-    {
-        if (!window)
-            return;
-        Lease& lease = leases_[window];
-        if (lease.count++ == 0) {
-            BOOL prior = FALSE;
-            if (!std::forward<QueryFn>(queryDisabled)(window, prior))
-                prior = FALSE;
-            lease.priorDisabled = prior;
-            std::forward<SetFn>(setDisabled)(window, true);
-        }
-    }
-
-    template<class IsValidFn, class SetFn> void Release(HWND window, bool restoreAttribute, IsValidFn&& isValid, SetFn&& setDisabled)
-    {
-        if (!window)
-            return;
-        const auto it = leases_.find(window);
-        if (it == leases_.end())
-            return;
-        if (--it->second.count > 0)
-            return;
-        const BOOL priorDisabled = it->second.priorDisabled;
-        leases_.erase(it);
-        if (restoreAttribute && std::forward<IsValidFn>(isValid)(window))
-            std::forward<SetFn>(setDisabled)(window, priorDisabled != FALSE);
-    }
-
-    template<class SkipFn, class IsValidFn, class SetFn> void Clear(SkipFn&& skip, IsValidFn&& isValid, SetFn&& setDisabled)
-    {
-        for (const auto& [window, lease] : leases_)
-            if (!skip(window) && isValid(window))
-                setDisabled(window, lease.priorDisabled != FALSE);
-        leases_.clear();
-    }
-
-    bool Contains(HWND window) const { return leases_.contains(window); }
-    int Count(HWND window) const
-    {
-        const auto it = leases_.find(window);
-        return it == leases_.end() ? 0 : it->second.count;
-    }
-    bool Empty() const { return leases_.empty(); }
-
-private:
-    struct Lease {
-        int count = 0;
-        BOOL priorDisabled = FALSE;
-    };
-    std::unordered_map<HWND, Lease> leases_;
-};
-
-// Drains pending restore callbacks and flight transition leases once before clearing flights.
-template<class FlightRange, class IsValidFn, class ForgetFn, class ReleaseLeaseFn>
-std::vector<std::function<void()>> DrainGenieShutdownRestores(FlightRange& flights, IsValidFn&& isValid, ForgetFn&& forgetImage, ReleaseLeaseFn&& releaseLease)
-{
-    std::vector<std::function<void()>> restores;
-    for (auto& f : flights) {
-        forgetImage(f.key);
-        if (f.restore) {
-            std::function<void()> restore = std::exchange(f.restore, nullptr);
-            if (f.window && isValid(f.window))
-                restores.push_back(std::move(restore));
-        }
-        if (f.restoreTransitions) {
-            f.restoreTransitions = false;
-            releaseLease(f.window);
-        }
-    }
-    flights.clear();
-    return restores;
-}
-
-// Prepares overlay and timer resources before queuing a hardware flight; on failure, releases the window and runs `cb` once.
-template<class EnsureOverlayFn, class StartTimerFn, class ReleaseFn, class LogFn> inline bool
-PrepareHardwareFlightLaunch(std::function<void()>& cb, EnsureOverlayFn&& ensureOverlay, StartTimerFn&& startTimer, ReleaseFn&& release, LogFn&& logFailure)
-{
-    if (!std::forward<EnsureOverlayFn>(ensureOverlay)()) {
-        std::forward<LogFn>(logFailure)(L"genie: overlay creation failed; completing flight callback immediately");
-        std::forward<ReleaseFn>(release)();
-        if (cb)
-            std::exchange(cb, nullptr)();
-        return false;
-    }
-    if (!std::forward<StartTimerFn>(startTimer)()) {
-        std::forward<LogFn>(logFailure)(L"genie: state timer setup failed; completing flight callback immediately");
-        std::forward<ReleaseFn>(release)();
-        if (cb)
-            std::exchange(cb, nullptr)();
-        return false;
-    }
-    return true;
-}
 
 class GenieMinimize {
 public:
@@ -338,7 +221,7 @@ private:
     RECT primedBounds_{};
     ULONGLONG primedUntil_ = 0;
     std::function<void()> pendingMinimize_;
-    GenieTransitionLeases transitionLeases_;
+    std::unordered_map<HWND, int> transitionHolds_;
     double flightMs_ = kGenieFlightMs;
     double dissolveMs_ = kGenieDissolveMs;
     double eventMs_ = 0; // when the last minimize came, for the log

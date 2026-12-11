@@ -1,17 +1,10 @@
-#include "ui/genie_minimize.h"
 #include "ui/quad_sampling.h"
 
 #include <gtest/gtest.h>
 
-#include <functional>
 #include <limits>
-#include <string>
-#include <unordered_map>
-#include <vector>
 
 namespace {
-
-HWND FakeHwnd(uintptr_t id) { return reinterpret_cast<HWND>(id); }
 
 TEST(GenieQuadTest, NeedsMultiSampleQuad)
 {
@@ -93,119 +86,6 @@ TEST(GenieQuadTest, NeedsMultiSampleQuad)
         EXPECT_FALSE(atrium::NeedsMultiSampleQuad(100.0f, 100.0f, nanQuad)) << "NaN quad coordinate must return false";
         EXPECT_FALSE(atrium::NeedsMultiSampleQuad(100.0f, 100.0f, infQuad)) << "Inf quad coordinate must return false";
     }
-}
-
-TEST(GenieQuadTest, TransitionLeases)
-{
-    const HWND w1 = FakeHwnd(0x1001);
-    const HWND w2 = FakeHwnd(0x1002);
-    const HWND w3 = FakeHwnd(0x1003);
-
-    std::unordered_map<HWND, bool> dwmDisabled{{w1, false}, {w2, true}, {w3, false}};
-    std::unordered_map<HWND, bool> valid{{w1, true}, {w2, true}, {w3, true}};
-    std::unordered_map<HWND, bool> skipped{{w1, false}, {w2, false}, {w3, false}};
-    int setCalls = 0;
-
-    auto query = [&](HWND h, BOOL& out) {
-        if (h == w3)
-            return false; // simulate DwmGetWindowAttribute failure -> defaults to FALSE
-        out = dwmDisabled[h] ? TRUE : FALSE;
-        return true;
-    };
-    auto set = [&](HWND h, bool disabled) {
-        ++setCalls;
-        dwmDisabled[h] = disabled;
-    };
-    auto isValid = [&](HWND h) { return valid[h]; };
-    auto isSkipped = [&](HWND h) { return skipped[h]; };
-
-    atrium::GenieTransitionLeases leases;
-
-    // Nested leases on w1: prior false -> disabled while held -> restored only when final lease releases.
-    leases.Acquire(w1, query, set);
-    EXPECT_TRUE(leases.Count(w1) == 1 && dwmDisabled[w1] && setCalls == 1) << "first acquire disables transitions";
-    leases.Acquire(w1, query, set);
-    EXPECT_TRUE(leases.Count(w1) == 2 && dwmDisabled[w1] && setCalls == 1) << "nested acquire increments lease without re-querying";
-    leases.Release(w1, true, isValid, set);
-    EXPECT_TRUE(leases.Count(w1) == 1 && dwmDisabled[w1] && setCalls == 1) << "first release keeps transitions disabled while lease count > 0";
-    leases.Release(w1, true, isValid, set);
-    EXPECT_TRUE(!leases.Contains(w1) && !dwmDisabled[w1] && setCalls == 2) << "final release restores prior enabled transitions";
-
-    // Prior DWMWA_TRANSITIONS_FORCEDISABLED == TRUE (e.g. Stage Manager) must NOT be clobbered to FALSE.
-    leases.Acquire(w2, query, set);
-    EXPECT_TRUE(leases.Count(w2) == 1 && dwmDisabled[w2]) << "acquire on already-disabled window keeps disabled";
-    leases.Release(w2, true, isValid, set);
-    EXPECT_TRUE(!leases.Contains(w2) && dwmDisabled[w2]) << "release preserves prior disabled transitions state";
-
-    // Failed query defaults priorDisabled to FALSE and restores FALSE on release.
-    leases.Acquire(w3, query, set);
-    EXPECT_TRUE(leases.Count(w3) == 1 && dwmDisabled[w3]) << "failed prior query still disables transitions";
-    leases.Release(w3, true, isValid, set);
-    EXPECT_TRUE(!leases.Contains(w3) && !dwmDisabled[w3]) << "failed prior query defaults restore to FALSE";
-
-    // Release with restoreAttribute=false (skipped owner) clears lease without changing DWM state.
-    leases.Acquire(w1, query, set);
-    const int callsBeforeSkip = setCalls;
-    leases.Release(w1, false, isValid, set);
-    EXPECT_TRUE(!leases.Contains(w1) && dwmDisabled[w1] && setCalls == callsBeforeSkip) << "restoreAttribute=false does not clobber external owner";
-
-    // Clear restores non-skipped valid windows and skips dead or skipped windows.
-    dwmDisabled[w1] = false;
-    dwmDisabled[w2] = false;
-    dwmDisabled[w3] = false;
-    leases.Acquire(w1, query, set);
-    leases.Acquire(w2, query, set);
-    leases.Acquire(w3, query, set);
-    skipped[w2] = true;
-    valid[w3] = false;
-    leases.Clear(isSkipped, isValid, set);
-    EXPECT_TRUE(leases.Empty()) << "Clear empties all leases";
-    EXPECT_FALSE(dwmDisabled[w1]) << "Clear restores valid non-skipped window w1";
-    EXPECT_TRUE(dwmDisabled[w2]) << "Clear leaves skipped window w2 untouched";
-    EXPECT_TRUE(dwmDisabled[w3]) << "Clear skips invalid window w3";
-}
-
-TEST(GenieQuadTest, DrainShutdownRestores)
-{
-    struct TestFlight {
-        std::wstring key;
-        HWND window = nullptr;
-        std::function<void()> restore;
-        bool restoreTransitions = false;
-    };
-
-    const HWND validWin = FakeHwnd(0x2001);
-    const HWND deadWin = FakeHwnd(0x2002);
-    const HWND doneWin = FakeHwnd(0x2003);
-
-    int validInvoked = 0;
-    int deadInvoked = 0;
-    std::vector<std::wstring> forgotten;
-    std::vector<HWND> releasedLeases;
-
-    std::vector<TestFlight> flights;
-    flights.push_back({L"f1", validWin, [&] { ++validInvoked; }, true});
-    flights.push_back({L"f2", deadWin, [&] { ++deadInvoked; }, true});
-    flights.push_back({L"f3", doneWin, nullptr, false});
-
-    auto isValid = [&](HWND h) { return h == validWin || h == doneWin; };
-    auto forget = [&](const std::wstring& k) { forgotten.push_back(k); };
-    auto release = [&](HWND h) { releasedLeases.push_back(h); };
-
-    const auto restores = atrium::DrainGenieShutdownRestores(flights, isValid, forget, release);
-    EXPECT_TRUE(flights.empty()) << "flights cleared before invoking restores";
-    EXPECT_EQ(forgotten.size(), 3u) << "all flight image keys forgotten";
-    ASSERT_EQ(releasedLeases.size(), 2u) << "transition leases released for flagged flights";
-    EXPECT_TRUE(releasedLeases[0] == validWin && releasedLeases[1] == deadWin) << "transition leases released for flagged flights";
-    EXPECT_EQ(restores.size(), 1u) << "only valid window with pending restore is collected";
-
-    for (const auto& fn : restores)
-        fn();
-    EXPECT_TRUE(validInvoked == 1 && deadInvoked == 0) << "valid restore invoked once and dead window skipped";
-
-    // Second drain (idempotent shutdown) must produce nothing and never double-invoke.
-    const auto second = atrium::DrainGenieShutdownRestores(flights, isValid, forget, release);
-    EXPECT_TRUE(second.empty() && validInvoked == 1) << "second shutdown drain does not double-invoke";
 }
 
 } // namespace

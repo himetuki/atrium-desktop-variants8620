@@ -752,7 +752,6 @@ void StageManager::Unpark(const Set& keys, HWND front, bool activate, const std:
 void StageManager::RestoreAll()
 {
     suspendedState_ = {};
-    suspendedStage_.clear();
     openIntent_.Cancel();
     std::unique_lock lk(actionLock_);
     actions_.clear();
