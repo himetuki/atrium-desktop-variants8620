@@ -43,7 +43,6 @@
 #include "ui/moonrise.h"
 #include "ui/menu_bar.h"
 #include "ui/notifications.h"
-#include "shell/games.h"
 #include "ui/stage_host.h"
 #include "ui/start_menu.h"
 #include "ui/tray_panel.h"
@@ -511,6 +510,48 @@ void HandleForegroundTaskChange(HWND)
         PostMessageW(g_app.host, WM_GAME_WATCH, 1, 0);
 }
 
+void AnnounceMoonriseFlash(HWND window)
+{
+    if (!g_app.moonrise || !g_app.tasks)
+        return;
+    const std::wstring program = ProgramOf(window);
+    std::wstring key;
+    const auto items = g_app.tasks->Snapshot(true);
+    for (const auto& t : items) {
+        for (HWND w : t.windows) {
+            if (w == window || GetAncestor(w, GA_ROOT) == window || GetAncestor(window, GA_ROOT) == w) {
+                key = t.key;
+                break;
+            }
+        }
+        if (!key.empty())
+            break;
+    }
+    if (key.empty()) {
+        const std::wstring lower = LowerAppKey(program);
+        if (!lower.empty()) {
+            for (const auto& t : items) {
+                if (t.key == lower) {
+                    key = t.key;
+                    break;
+                }
+            }
+        }
+    }
+    if (key.empty())
+        return;
+    ForBars([&](Bar& bar) {
+        if (!g_app.moonrise || !g_app.moonriseOn || g_app.gamePause.paused || !bar.Visible() || bar.ShownOnScreen())
+            return;
+        if (!g_app.userSettings.moonriseGameHide)
+            return;
+        const HWND foreground = GetForegroundWindow();
+        if (!foreground || (!GameInFront(bar.Monitor()) && !IsGameWindow(foreground)))
+            return;
+        g_app.moonrise->Announce(bar, key);
+    });
+}
+
 void InitializeSubsystems(HINSTANCE instance, Settings& settings)
 {
     StartShellLaunch();
@@ -527,45 +568,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         const std::wstring program = ProgramOf(window);
         MessengerFlashed(program, pid);
         BadgeAppFlashed(window, program);
-        // The attention edge creates the first buoy; this per-flash path
-        // handles later notifications while attention is still true.
-        if (!g_app.moonrise || !g_app.tasks)
-            return;
-        std::wstring key;
-        const auto items = g_app.tasks->Snapshot(true);
-        for (const auto& t : items) {
-            for (HWND w : t.windows) {
-                if (w == window || GetAncestor(w, GA_ROOT) == window || GetAncestor(window, GA_ROOT) == w) {
-                    key = t.key;
-                    break;
-                }
-            }
-            if (!key.empty())
-                break;
-        }
-        if (key.empty()) {
-            const std::wstring lower = LowerAppKey(program);
-            if (!lower.empty()) {
-                for (const auto& t : items) {
-                    if (t.key == lower) {
-                        key = t.key;
-                        break;
-                    }
-                }
-            }
-        }
-        if (key.empty())
-            return;
-        ForBars([&](Bar& bar) {
-            if (!g_app.moonrise || !g_app.moonriseOn || g_app.gamePause.paused || !bar.Visible() || bar.ShownOnScreen())
-                return;
-            if (!g_app.userSettings.moonriseGameHide)
-                return;
-            const HWND foreground = GetForegroundWindow();
-            if (!foreground || (!GameInFront(bar.Monitor()) && !IsGameWindow(foreground)))
-                return;
-            g_app.moonrise->Announce(bar, key);
-        });
+        AnnounceMoonriseFlash(window);
     });
     g_app.tasks->SetOnForeground(HandleForegroundTaskChange);
     g_app.catalog = std::make_unique<AppCatalog>(g_app.host, WM_CATALOG);
@@ -632,9 +635,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         if (g_app.tasks)
             g_app.tasks->Activate(key, monitor);
     };
-    g_app.moonrise->iconProvider = [](const std::wstring& key, int px) {
-        return g_app.tasks ? g_app.tasks->Icon(key, px) : IconImage{};
-    };
+    g_app.moonrise->iconProvider = [](const std::wstring& key, int px) { return g_app.tasks ? g_app.tasks->Icon(key, px) : IconImage{}; };
     ConfigureBar(*g_app.bar);
     g_app.displaysReady = true;
     WaitForShell();
