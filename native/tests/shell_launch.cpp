@@ -4,20 +4,10 @@
 
 #include <array>
 #include <string>
-#include <vector>
 
 using namespace atrium;
 
 namespace {
-
-void ExpectSubsumesRejectedWithDisabledSid(HANDLE selfToken, HANDLE baselineTarget, SID_AND_ATTRIBUTES sid, const char* label)
-{
-    sid.Attributes = 0;
-    HANDLE denyToken = nullptr;
-    ASSERT_TRUE(CreateRestrictedToken(selfToken, 0, 1, &sid, 0, nullptr, 0, nullptr, &denyToken) != FALSE) << label;
-    EXPECT_FALSE(CallerTokenSubsumesTarget(denyToken, baselineTarget)) << label;
-    CloseHandle(denyToken);
-}
 
 LaunchRoute ExpectedRoute(PrivilegeMode mode, LaunchPrivilege privilege, const std::wstring& verb, bool selfElevated)
 {
@@ -197,89 +187,24 @@ TEST(ShellLaunchTest, ExplorerShellPreferenceMatrix)
     EXPECT_EQ(ResolveExplorerShellPreference(PrivilegeMode::Standard, req, &lowIntegrity), ExplorerShellMode::DirectOnly)
         << "low-integrity callers must not escalate to medium Explorer";
 
-    // Privilege-stripped filtered token via CreateRestrictedToken(DISABLE_MAX_PRIVILEGE):
-    // Win32 IsTokenRestricted returns FALSE, so IsTokenRestrictedOrFiltered & CallerTokenSubsumesTarget must catch it.
+    const ProcessSecurityContext selfSec = QueryProcessSecurityContext(GetCurrentProcess());
+    EXPECT_TRUE(selfSec.valid);
     HANDLE rawSelfToken = nullptr;
-    ASSERT_TRUE(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &rawSelfToken));
-    HANDLE rawFilteredToken = nullptr;
-    const BOOL restrictedOk = CreateRestrictedToken(rawSelfToken, DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr, &rawFilteredToken);
-    ASSERT_TRUE(restrictedOk != FALSE);
-    EXPECT_TRUE(IsTokenRestrictedOrFiltered(rawFilteredToken)) << "privilege-stripped restricted token must be detected even when IsTokenRestricted is false";
-    const bool selfHasRestrictingSids = IsTokenRestricted(rawSelfToken) != FALSE;
+    ASSERT_TRUE(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawSelfToken));
     DWORD selfHasRestrictionsVal = 0;
     DWORD selfHasRestrictionsLen = sizeof(selfHasRestrictionsVal);
     const bool gotSelfRestrictions =
         GetTokenInformation(rawSelfToken, TokenHasRestrictions, &selfHasRestrictionsVal, selfHasRestrictionsLen, &selfHasRestrictionsLen) != FALSE;
     const bool selfHasRestrictions = gotSelfRestrictions && ((selfHasRestrictionsLen == 1 ? (selfHasRestrictionsVal & 0xFFu) : selfHasRestrictionsVal) != 0);
-    LUID changeNotifyLuid{};
-    ASSERT_TRUE(LookupPrivilegeValueW(nullptr, SE_CHANGE_NOTIFY_NAME, &changeNotifyLuid) != FALSE);
-    DWORD privLen = 0;
-    GetTokenInformation(rawSelfToken, TokenPrivileges, nullptr, 0, &privLen);
-    ASSERT_GT(privLen, 0u);
-    std::vector<BYTE> privBuf(privLen);
-    ASSERT_TRUE(GetTokenInformation(rawSelfToken, TokenPrivileges, privBuf.data(), privLen, &privLen) != FALSE);
-    const auto* privs = reinterpret_cast<const TOKEN_PRIVILEGES*>(privBuf.data());
-    bool hasOtherPrivilege = false;
-    for (DWORD i = 0; i < privs->PrivilegeCount; ++i) {
-        const LUID& l = privs->Privileges[i].Luid;
-        if (l.LowPart != changeNotifyLuid.LowPart || l.HighPart != changeNotifyLuid.HighPart) {
-            hasOtherPrivilege = true;
-            break;
-        }
-    }
-    const bool expectDisableMaxSubsumesSelf = !selfHasRestrictingSids && selfHasRestrictions && !hasOtherPrivilege;
-    EXPECT_EQ(CallerTokenSubsumesTarget(rawFilteredToken, rawSelfToken), expectDisableMaxSubsumesSelf)
-        << "DISABLE_MAX_PRIVILEGE subsumes target only when runner already has TokenHasRestrictions==1, no restricting SIDs, and nothing beyond SeChangeNotify";
-    EXPECT_EQ(CallerTokenSubsumesTarget(rawSelfToken, rawSelfToken), !selfHasRestrictingSids);
-
-    // Matched filtered baseline (TokenHasRestrictions==1) ensures privilege and SID checks run instead of failing early on TokenHasRestrictions.
-    HANDLE baselineFiltered = nullptr;
-    ASSERT_TRUE(CreateRestrictedToken(rawSelfToken, 0, 0, nullptr, 0, nullptr, 0, nullptr, &baselineFiltered) != FALSE);
-    EXPECT_EQ(CallerTokenSubsumesTarget(baselineFiltered, baselineFiltered), !selfHasRestrictingSids) << "matched baseline positive control failed";
-    if (privs->PrivilegeCount > 0) {
-        LUID_AND_ATTRIBUTES delPriv = privs->Privileges[0];
-        delPriv.Attributes = 0;
-        HANDLE lessPrivToken = nullptr;
-        ASSERT_TRUE(CreateRestrictedToken(rawSelfToken, 0, 0, nullptr, 1, &delPriv, 0, nullptr, &lessPrivToken) != FALSE);
-        EXPECT_FALSE(CallerTokenSubsumesTarget(lessPrivToken, baselineFiltered))
-            << "explicitly removing any privilege against matched baseline must fail CallerTokenSubsumesTarget";
-        CloseHandle(lessPrivToken);
-    }
-
-    // Deny-only user SID or deny-only logon SID via CreateRestrictedToken(SidsToDisable) must fail CallerTokenSubsumesTarget.
-    DWORD userLen = 0;
-    GetTokenInformation(rawSelfToken, TokenUser, nullptr, 0, &userLen);
-    ASSERT_GT(userLen, 0u);
-    std::vector<BYTE> userBuf(userLen);
-    ASSERT_TRUE(GetTokenInformation(rawSelfToken, TokenUser, userBuf.data(), userLen, &userLen) != FALSE);
-    ExpectSubsumesRejectedWithDisabledSid(rawSelfToken, baselineFiltered, reinterpret_cast<const TOKEN_USER*>(userBuf.data())->User,
-                                          "deny-only user SID caller must not subsume target");
-
-    DWORD grpLen = 0;
-    GetTokenInformation(rawSelfToken, TokenGroups, nullptr, 0, &grpLen);
-    ASSERT_GT(grpLen, 0u);
-    std::vector<BYTE> grpBuf(grpLen);
-    ASSERT_TRUE(GetTokenInformation(rawSelfToken, TokenGroups, grpBuf.data(), grpLen, &grpLen) != FALSE);
-    const auto* grps = reinterpret_cast<const TOKEN_GROUPS*>(grpBuf.data());
-    for (DWORD i = 0; i < grps->GroupCount; ++i) {
-        if ((grps->Groups[i].Attributes & SE_GROUP_LOGON_ID) != 0) {
-            ExpectSubsumesRejectedWithDisabledSid(rawSelfToken, baselineFiltered, grps->Groups[i], "deny-only logon SID caller must not subsume target");
-            break;
-        }
-    }
-    CloseHandle(baselineFiltered);
-
-    const ProcessSecurityContext selfSec = QueryProcessSecurityContext(GetCurrentProcess());
-    EXPECT_TRUE(selfSec.valid);
+    const bool selfFiltered = IsTokenRestricted(rawSelfToken) != FALSE || !gotSelfRestrictions || selfHasRestrictions;
     TOKEN_ELEVATION_TYPE rawElevType = TokenElevationTypeDefault;
     DWORD rawLen = sizeof(rawElevType);
     const bool gotElev = GetTokenInformation(rawSelfToken, TokenElevationType, &rawElevType, sizeof(rawElevType), &rawLen) != FALSE;
     const bool uacSplitSelf = gotElev && rawElevType == TokenElevationTypeLimited && !selfSec.isElevated;
-    if (!IsTokenRestrictedOrFiltered(rawSelfToken) || (IsTokenRestricted(rawSelfToken) == FALSE && uacSplitSelf))
+    if (!selfFiltered || (IsTokenRestricted(rawSelfToken) == FALSE && uacSplitSelf))
         EXPECT_FALSE(selfSec.isRestricted) << "ordinary standard, UAC-limited, or elevated process must not be marked restricted";
     else if (!selfSec.isAppContainer)
         EXPECT_TRUE(selfSec.isRestricted) << "filtered default/full-elevation runner must be marked restricted";
-    CloseHandle(rawFilteredToken);
     CloseHandle(rawSelfToken);
 }
 

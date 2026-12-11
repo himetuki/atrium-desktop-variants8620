@@ -63,83 +63,29 @@ struct TrayHostYieldPolicy {
     static constexpr int kRapidLossLimit = 6;
 
     DWORD shellPid = 0;
-    DWORD lastActiveShellPid = 0;
     bool hasStartAllBackModule = false;
     bool hasStartAllBack = false;
     ULONGLONG lossWindowStart = 0;
     ULONGLONG lastLossAt = 0;
     ULONGLONG retryAt = 0;
-    ULONGLONG lastPidChangeAt = 0;
-    ULONGLONG lastActiveShellAt = 0;
-    int pidChurns = 0;
     int rapidLosses = 0;
-    int backoffStep = 0;
     TrayHostYieldReason reason = TrayHostYieldReason::None;
 
     bool Yielded() const { return reason != TrayHostYieldReason::None; }
     TrayHostYieldReason Reason() const { return reason; }
 
-    bool OnShellPid(DWORD pid, bool hasModule, bool disabledForCurrentUser, ULONGLONG now = GetTickCount64())
+    bool OnShellPid(DWORD pid, bool hasModule, bool disabledForCurrentUser)
     {
         if (pid == shellPid)
             return false;
-        const bool wasStartAllBack = hasStartAllBack;
-        const bool wasYielded = Yielded();
-        const bool hadUnexpiredRapidLoss = (reason == TrayHostYieldReason::RapidLoss && now < retryAt);
-        const ULONGLONG prevRetryAt = retryAt;
         shellPid = pid;
-        if (pid == 0) {
-            hasStartAllBackModule = false;
-            hasStartAllBack = false;
-            lossWindowStart = 0;
-            lastLossAt = 0;
-            rapidLosses = 0;
-            backoffStep = 0;
-            // Preserve lastActiveShellPid / pidChurns and active RapidLoss cooldown across Explorer crash->restart gap.
-            if (hadUnexpiredRapidLoss)
-                return false;
-            retryAt = 0;
-            reason = TrayHostYieldReason::None;
-            return wasYielded;
-        }
-        const bool rapidChurn = !wasStartAllBack && lastActiveShellPid != 0 && pid != lastActiveShellPid && lastActiveShellAt != 0 &&
-                                now >= lastActiveShellAt && now - lastActiveShellAt < 15000;
-        const bool stablePeriod = lastActiveShellAt != 0 && now >= lastActiveShellAt && now - lastActiveShellAt >= 30000;
-        lastPidChangeAt = now;
-        lastActiveShellPid = pid;
-        lastActiveShellAt = now;
         hasStartAllBackModule = hasModule;
         const bool active = ShouldYieldToStartAllBack(hasModule, disabledForCurrentUser);
         hasStartAllBack = active;
-        lossWindowStart = 0;
-        lastLossAt = 0;
-        rapidLosses = 0;
-        backoffStep = 0;
-        if (active) {
-            pidChurns = 0;
-            retryAt = 0;
-            reason = TrayHostYieldReason::StartAllBack;
-            return false;
-        }
-        if (rapidChurn) {
-            pidChurns = std::min(pidChurns + 1, 10);
-            if (pidChurns >= 2) {
-                const ULONGLONG cooldown = pidChurns >= 3 ? 30000 : 10000;
-                retryAt = std::max(hadUnexpiredRapidLoss ? prevRetryAt : 0ULL, now + cooldown);
-                reason = TrayHostYieldReason::RapidLoss;
-                return false;
-            }
-        } else if (stablePeriod || wasStartAllBack) {
-            pidChurns = 0;
-        }
-        if (hadUnexpiredRapidLoss && !wasStartAllBack) {
-            reason = TrayHostYieldReason::RapidLoss;
-            retryAt = prevRetryAt;
-            return false;
-        }
-        retryAt = 0;
-        reason = TrayHostYieldReason::None;
-        return wasYielded;
+        ResetLoss();
+        const bool wasYielded = Yielded();
+        reason = active ? TrayHostYieldReason::StartAllBack : TrayHostYieldReason::None;
+        return wasYielded && !active;
     }
 
     bool OnShellPid(DWORD pid, bool startAllBack) { return OnShellPid(pid, startAllBack, false); }
@@ -149,11 +95,7 @@ struct TrayHostYieldPolicy {
         if (active == hasStartAllBack)
             return false;
         hasStartAllBack = active;
-        lossWindowStart = 0;
-        lastLossAt = 0;
-        retryAt = 0;
-        rapidLosses = 0;
-        backoffStep = 0;
+        ResetLoss();
         if (active) {
             reason = TrayHostYieldReason::StartAllBack;
             return false;
@@ -170,11 +112,7 @@ struct TrayHostYieldPolicy {
             reason = TrayHostYieldReason::StartAllBack;
             return false;
         }
-        lossWindowStart = 0;
-        lastLossAt = 0;
-        retryAt = 0;
-        rapidLosses = 0;
-        backoffStep = 0;
+        ResetLoss();
         const bool wasYielded = Yielded();
         reason = TrayHostYieldReason::None;
         return wasYielded;
@@ -204,14 +142,10 @@ struct TrayHostYieldPolicy {
             if (now < retryAt)
                 return false;
             reason = TrayHostYieldReason::None;
-            lossWindowStart = 0;
-            retryAt = 0;
-            rapidLosses = 0;
+            ResetLoss();
         } else if (reason == TrayHostYieldReason::OtherProcess) {
             reason = TrayHostYieldReason::None;
-            lossWindowStart = 0;
-            retryAt = 0;
-            rapidLosses = 0;
+            ResetLoss();
         }
         if (rapidLosses > 0 && now >= lastLossAt && now - lastLossAt < kLossSampleMs)
             return true;
@@ -223,15 +157,16 @@ struct TrayHostYieldPolicy {
             ++rapidLosses;
         }
         if (rapidLosses >= kRapidLossLimit) {
-            const ULONGLONG backoff = backoffStep == 0 ? 10000 : backoffStep == 1 ? 30000 : kRapidBackoffMs;
-            backoffStep = std::min(backoffStep + 1, 2);
             reason = TrayHostYieldReason::RapidLoss;
-            retryAt = now + backoff;
+            retryAt = now + kRapidBackoffMs;
             newlyYielded = true;
             return false;
         }
         return true;
     }
+
+private:
+    void ResetLoss() { lossWindowStart = 0, lastLossAt = 0, retryAt = 0, rapidLosses = 0; }
 };
 
 struct FlashingTrayIcon {
@@ -491,6 +426,7 @@ private:
         return FindIconLocked(key, hasGuid, hwnd, uid) != icons_.end();
     }
     void FinishKeepFirst(HWND first, HWND shell, DWORD shellPid, bool wasYielded);
+    void ArmKeepTimer(HWND w, bool arm);
     void Broadcast();
     void KeepFirst();
     void Prune();
@@ -534,6 +470,7 @@ private:
     std::wstring loggedKeys_; // host thread: the list as last logged
     std::vector<std::wstring> flashingKeys_; // host thread: icons flashing at the last look
     bool loggedState_ = false;
+    bool keepTimerArmed_ = false;
     TrayHostYieldReason lastLoggedReason_ = TrayHostYieldReason::None;
     bool loggedRefusedForward_ = false;
     std::map<std::wstring, std::shared_ptr<const IconImage>> fallbackCache_;

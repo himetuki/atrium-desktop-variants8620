@@ -470,18 +470,6 @@ TEST(ShellTaskbarTest, EnforceSettleAndTrayPidChurnBackoff)
 
     enforce.RecordAutoHideObserved(true, 40000);
     EXPECT_EQ(enforce.failures, 0) << "stable auto-hide observation past reapply window resets failures";
-
-    atrium::TrayHostYieldPolicy yield;
-    EXPECT_FALSE(yield.OnShellPid(100, false, false, 1000));
-    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
-    EXPECT_FALSE(yield.OnShellPid(101, false, false, 5000)) << "single Explorer restart does not arm crash-loop cooldown";
-    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
-    EXPECT_FALSE(yield.OnShellPid(102, false, false, 9000)) << "repeated rapid PID churn arms RapidLoss cooldown";
-    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::RapidLoss);
-    bool newlyYielded = false;
-    EXPECT_FALSE(yield.OnExplorerFirst(10000, newlyYielded)) << "yields while Explorer crash-loop cooldown is active";
-    EXPECT_TRUE(yield.OnShellPid(103, false, false, 45000)) << "resumes cleanly once PID stayed stable >= 30 s";
-    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
 }
 
 TEST(ShellTaskbarTest, TaskReidentifyPolicyBoundedBackoff)
