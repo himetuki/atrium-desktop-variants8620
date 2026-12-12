@@ -777,7 +777,6 @@ WeChatThrottleOutput EvaluateWeChatThrottle(const WeChatThrottleInput& in)
         if (in.busy == WeChatBusyState::ForegroundShown) {
             out.nextSampledWhileBusy = true;
             out.nextBusyUntilTick = in.tick + 300;
-            out.clearReadingAndBaseline = true;
             if (in.hasHeld && in.unread == 0)
                 out.waitMs = kBusyWaitMs;
         }
@@ -792,7 +791,6 @@ WeChatThrottleOutput EvaluateWeChatThrottle(const WeChatThrottleInput& in)
 
     if (foregroundUnreadSample && !initialSample) {
         out.nextBusyUntilTick = in.tick + 300;
-        out.clearReadingAndBaseline = true;
         out.nextFollowUpTick = 0;
         if (in.lastRead && in.tick - in.lastRead < kForegroundUnreadGapMs)
             out.waitMs = DWORD(std::min<ULONGLONG>(kBusyWaitMs, kForegroundUnreadGapMs - (in.tick - in.lastRead)));
@@ -800,10 +798,8 @@ WeChatThrottleOutput EvaluateWeChatThrottle(const WeChatThrottleInput& in)
     }
 
     if ((in.busy != WeChatBusyState::None && !initialSample) || (!initialSample && in.tick < in.busyUntilTick)) {
-        if (in.busy != WeChatBusyState::None) {
+        if (in.busy != WeChatBusyState::None)
             out.nextBusyUntilTick = in.tick + 300;
-            out.clearReadingAndBaseline = true;
-        }
         out.nextFollowUpTick = 0;
         out.waitMs = in.busy != WeChatBusyState::None ? kBusyWaitMs : DWORD(std::min<ULONGLONG>(kBusyWaitMs, in.busyUntilTick - in.tick));
         return out;
@@ -813,7 +809,6 @@ WeChatThrottleOutput EvaluateWeChatThrottle(const WeChatThrottleInput& in)
     if (in.followUpTick && in.tick >= in.followUpTick)
         out.nextFollowUpTick = 0;
     if (in.lastRead && in.tick - in.lastRead < minGap) {
-        out.requeueFlashWake = in.flashWake;
         out.waitMs = DWORD(minGap - (in.tick - in.lastRead));
         return out;
     }
@@ -1027,7 +1022,7 @@ bool WeChatSource::PollInstanceDb(WeChatInstance& inst, const LoopState& loop, W
     return false;
 }
 
-bool WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cells, WeChatInstance& inst, LoopState& loop, DWORD& nextWaitMs)
+void WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cells, WeChatInstance& inst, LoopState& loop, DWORD& nextWaitMs)
 {
     const bool wantDb = readDb_.load();
     if (!wantDb && (inst.usingDb || inst.dbReader)) {
@@ -1070,12 +1065,12 @@ bool WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cell
     inst.followUpTick = out.nextFollowUpTick;
     if (out.waitMs) {
         nextWaitMs = std::min(nextWaitMs, out.waitMs);
-        return out.requeueFlashWake;
+        return;
     }
     const bool flashWake = std::exchange(inst.flashWake, false);
     inst.lastRead = loop.tick;
     if (wantDb && PollInstanceDb(inst, loop, busy, mainForeground, flashWake))
-        return out.requeueFlashWake;
+        return;
     std::vector<std::pair<std::wstring, WeChatRow>> rows;
     bool anyHung = false;
     bool found = ReadLiveWindowsForPid(uia, cells, loop.cache, inst.pid, rows, inst.held, inst.lastMainHwnd, anyHung);
@@ -1096,7 +1091,7 @@ bool WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cell
             inst.foregroundAckPending = false;
             inst.unread = 0;
         }
-        return out.requeueFlashWake;
+        return;
     }
     if (found) {
         if (inst.state < 2 || (inst.state == 3 && !fromHeld))
@@ -1105,7 +1100,6 @@ bool WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cell
     } else {
         inst.reading = false;
     }
-    return out.requeueFlashWake;
 }
 
 void WeChatSource::PublishStatus(std::set<DWORD> activeReading, std::map<DWORD, int> unreadByPid, int totalUnread)
@@ -1127,8 +1121,6 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
     loop.cache = cache;
     const ULONGLONG stepTick = std::max(tick, GetTickCount64());
     loop.tick = stepTick;
-    wakePending_.store(false);
-    bool requeueWake = false;
     int totalUnread = 0;
     int maxState = 0;
     ULONGLONG soonestFollowUp = 0;
@@ -1146,17 +1138,14 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
         inst.pid = pid;
         inst.exe = program;
         ULONGLONG newFlash = globalFlash;
-        if (const auto it = pidFlashes.find(pid); it != pidFlashes.end()) {
+        if (const auto it = pidFlashes.find(pid); it != pidFlashes.end())
             newFlash = std::max(newFlash, it->second);
-            pidFlashes.erase(it);
-        }
         if (newFlash > inst.lastFlashAt) {
             inst.lastFlashAt = std::min(newFlash, stepTick);
             inst.openSummaryFlashTick = inst.lastFlashAt;
             inst.flashWake = true;
         }
-        if (PollInstance(uia, cells, inst, loop, minThrottleWait))
-            requeueWake = true;
+        PollInstance(uia, cells, inst, loop, minThrottleWait);
         maxState = std::max(maxState, inst.state);
         if (inst.followUpTick)
             soonestFollowUp = soonestFollowUp ? std::min(soonestFollowUp, inst.followUpTick) : inst.followUpTick;
@@ -1166,19 +1155,6 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
         }
         totalUnread += inst.unread;
     }
-    if (!pidFlashes.empty()) {
-        std::lock_guard lock(flashMu_);
-        for (const auto& [pid, ts] : pidFlashes) {
-            if (flashByPid_.size() >= 64)
-                break;
-            if (ts > stepTick || stepTick - ts < kOpenSummaryFlashMs) {
-                ULONGLONG& slot = flashByPid_[pid];
-                slot = std::max(slot, ts);
-            }
-        }
-    }
-    if (requeueWake)
-        wakePending_ = true;
     PublishStatus(std::move(activeReading), std::move(unreadByPid), totalUnread);
     DWORD pollWait = maxState == 4 ? 1000 : maxState >= 2 ? 2000 : (maxState == 1 ? 10000 : 6000);
     if (soonestFollowUp) {
@@ -1205,7 +1181,6 @@ void WeChatSource::Run()
                 if (loop.wasRunning)
                     Log(L"wechat: WeChat is not running");
                 loop.wasRunning = false;
-                wakePending_ = false;
                 globalFlash_ = 0;
                 {
                     std::lock_guard lock(flashMu_);

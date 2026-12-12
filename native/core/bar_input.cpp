@@ -134,14 +134,9 @@ bool Bar::HandleInputTimer(HWND h, WPARAM w)
     case kGuardTimer: {
         const bool wantReserve = visible_ && settings_.bar && settings_.autoHide == L"never" && settings_.barReserve;
         if (wantReserve) {
-            HWND tray = ShellTaskbar();
-            DWORD pid = 0;
-            if (tray)
-                GetWindowThreadProcessId(tray, &pid);
-            const bool shellChanged = appBar_ && tray && (tray != appBarShellTray_ || pid != appBarShellPid_);
-            if (appBarNeedsReRegister_ || shellChanged || !appBar_)
+            if (appBar_.NeedsRefresh())
                 Relayout();
-        } else if (appBar_ || appBarRemovePending_) {
+        } else if (appBar_.Active()) {
             UpdateAppBar(nullptr, RECT{}, 0);
         }
         GuardStacking(nullptr);
@@ -160,9 +155,9 @@ bool Bar::HandleInputTimer(HWND h, WPARAM w)
     case kNearTimer: WatchNear(); return true;
     case kTouchHoldTimer: HandleTouchHold(h); return true;
     case kAppBarRemoveTimer:
-        if (appBarRemovePending_)
+        if (appBar_.RemovePending())
             UpdateAppBar(nullptr, RECT{}, 0);
-        if (!appBarRemovePending_)
+        if (!appBar_.RemovePending())
             KillTimer(h, kAppBarRemoveTimer);
         return true;
     default: return false;
@@ -304,7 +299,7 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
     auto mousePt = [&] { return LayoutPoint({GET_X_LPARAM(l), GET_Y_LPARAM(l)}); };
     if (m == AppBarNotice() && AppBarNotice()) {
         if (w == ABN_POSCHANGED) { // another app bar or the taskbar moved: claim the strip again
-            appBarWant_ = RECT{};
+            appBar_.InvalidatePos();
             Relayout();
         }
         return 0;
@@ -628,7 +623,7 @@ void Bar::WatchNear(bool publish)
         const float margin = (float(std::max(settings_.nearEnter, settings_.nearLeave)) + 48.f) * scale_;
         const bool closeToBar = float(p.x) >= scene_.bar.left - margin && float(p.x) <= scene_.bar.right + margin && float(p.y) >= scene_.bar.top - margin &&
                                 float(p.y) <= scene_.bar.bottom + margin;
-        const UINT wantMs = ChooseNearWatchIntervalMs(available, changed, moved, closeToBar || scene_.nearX >= 0, kNearMs, kNearIdleMs);
+        const UINT wantMs = (available && (changed || (moved && (closeToBar || scene_.nearX >= 0)))) ? kNearMs : kNearIdleMs;
         if (wantMs != nearTimerMs_) {
             nearTimerMs_ = wantMs;
             SetTimer(input_, kNearTimer, nearTimerMs_, nullptr);

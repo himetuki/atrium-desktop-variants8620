@@ -15,64 +15,55 @@ public sealed partial class MainWindow
 {
     private async void ExportStageArtIfAsked()
     {
-        try
+        string[] args = Environment.GetCommandLineArgs();
+        int at = Array.IndexOf(args, "--export-stage-art");
+        if (at < 0 || at + 1 >= args.Length) return;
+        string folder = args[at + 1];
+        Directory.CreateDirectory(folder);
+        double rs = Content.XamlRoot?.RasterizationScale ?? 1;
+        // Out of the window while drawn (RootGrid is a Grid: moved by a transform).
+        var host = new Canvas
         {
-            string[] args = Environment.GetCommandLineArgs();
-            int at = Array.IndexOf(args, "--export-stage-art");
-            if (at < 0 || at + 1 >= args.Length) return;
-            string folder = args[at + 1];
-            Directory.CreateDirectory(folder);
-            double rs = Content.XamlRoot?.RasterizationScale ?? 1;
-            // Out of the window while drawn (RootGrid is a Grid: moved by a transform).
-            var host = new Canvas
-            {
-                IsHitTestVisible = false,
-                HorizontalAlignment = HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Top,
-                RenderTransform = new TranslateTransform { X = -8000 },
-            };
-            RootGrid.Children.Insert(0, host);
-            for (int a = 0; a < StageApps.Length; a++)
-            {
-                await Save(StageWindowLive(StageApps[a], 1280 / rs, 800 / rs, 32 / rs), Path.Combine(folder, $"window-{a}.png"));
-                if (_updatesClosed || _session.Closed) return;
-                await Save(StageIconLive(a, 192 / rs), Path.Combine(folder, $"icon-{a}.png"));
-                if (_updatesClosed || _session.Closed) return;
-            }
-            RootGrid.Children.Remove(host);
-            Application.Current.Exit();
-
-            // Drawn once it has been on screen for a frame, and again while not whole (its middle is
-            // opaque in a finished one).
-            async Task Save(FrameworkElement live, string path)
-            {
-                host.Children.Add(live);
-                live.UpdateLayout();
-                RenderTargetBitmap shot = new();
-                byte[] pixels = [];
-                for (int attempt = 0; attempt < 6; attempt++)
-                {
-                    await NextFrame();
-                    await NextFrame();
-                    shot = new RenderTargetBitmap();
-                    await shot.RenderAsync(live);
-                    pixels = (await shot.GetPixelsAsync()).ToArray();
-                    if (Whole(pixels, shot.PixelWidth, shot.PixelHeight)) break;
-                }
-                host.Children.Remove(live);
-                using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
-                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
-                encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)shot.PixelWidth, (uint)shot.PixelHeight, 96, 96, pixels);
-                await encoder.FlushAsync();
-                byte[] bytes = new byte[stream.Size];
-                stream.Seek(0);
-                await stream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
-                await File.WriteAllBytesAsync(path, bytes);
-            }
+            IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            RenderTransform = new TranslateTransform { X = -8000 },
+        };
+        RootGrid.Children.Insert(0, host);
+        for (int a = 0; a < StageApps.Length; a++)
+        {
+            await Save(StageWindowLive(StageApps[a], 1280 / rs, 800 / rs, 32 / rs), Path.Combine(folder, $"window-{a}.png"));
+            await Save(StageIconLive(a, 192 / rs), Path.Combine(folder, $"icon-{a}.png"));
         }
-        catch (Exception ex)
+        RootGrid.Children.Remove(host);
+        Application.Current.Exit();
+
+        // Drawn once it has been on screen for a frame, and again while not whole (its middle is
+        // opaque in a finished one).
+        async Task Save(FrameworkElement live, string path)
         {
-            App.LogCrash(ex);
+            host.Children.Add(live);
+            live.UpdateLayout();
+            RenderTargetBitmap shot = new();
+            byte[] pixels = [];
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                await NextFrame();
+                await NextFrame();
+                shot = new RenderTargetBitmap();
+                await shot.RenderAsync(live);
+                pixels = (await shot.GetPixelsAsync()).ToArray();
+                if (Whole(pixels, shot.PixelWidth, shot.PixelHeight)) break;
+            }
+            host.Children.Remove(live);
+            using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)shot.PixelWidth, (uint)shot.PixelHeight, 96, 96, pixels);
+            await encoder.FlushAsync();
+            byte[] bytes = new byte[stream.Size];
+            stream.Seek(0);
+            await stream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
+            await File.WriteAllBytesAsync(path, bytes);
         }
     }
 

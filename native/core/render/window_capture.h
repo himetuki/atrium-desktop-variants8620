@@ -36,16 +36,11 @@ private:
     bool EnsureDevice(HRESULT* hrOut);
     void ResetDevice();
     bool CheckDeviceHr(HRESULT hr, HRESULT* hrOut);
-    bool EnsureStaging(int width, int height, DXGI_FORMAT format, HRESULT* hrOut);
     bool ReadFrame(ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame* frame, HWND window, CapturedWindowFrame& out, HRESULT* hrOut);
 
     Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext_;
     Microsoft::WRL::ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice> wgdDevice_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;
-    int stagingW_ = 0;
-    int stagingH_ = 0;
-    DXGI_FORMAT stagingFormat_ = DXGI_FORMAT_UNKNOWN;
 };
 
 } // namespace atrium

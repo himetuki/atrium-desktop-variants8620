@@ -66,13 +66,6 @@ struct ScopedFile {
     ScopedFile(const ScopedFile&) = delete;
     ScopedFile& operator=(const ScopedFile&) = delete;
     bool Valid() const { return handle != INVALID_HANDLE_VALUE && handle != nullptr; }
-    void Close()
-    {
-        if (Valid()) {
-            CloseHandle(handle);
-            handle = INVALID_HANDLE_VALUE;
-        }
-    }
 };
 
 uint64_t Mix64(uint64_t x)
@@ -323,46 +316,8 @@ bool EnsureDirectoryTree(std::wstring_view dirPath)
     return true;
 }
 
-StagedVolumeCache::~StagedVolumeCache()
+bool SaveVolumeCache(const VolumeStore& store, std::wstring_view filePath, DWORD* errorOut)
 {
-    if (fileHandle != INVALID_HANDLE_VALUE && fileHandle != nullptr) {
-        CloseHandle(fileHandle);
-        fileHandle = INVALID_HANDLE_VALUE;
-    }
-    if (!stagedPath.empty()) {
-        DeleteFileW(stagedPath.c_str());
-        stagedPath.clear();
-    }
-}
-
-StagedVolumeCache::StagedVolumeCache(StagedVolumeCache&& other) noexcept
-    : stagedPath(std::move(other.stagedPath)),
-      targetPath(std::move(other.targetPath)),
-      fileHandle(other.fileHandle)
-{
-    other.fileHandle = INVALID_HANDLE_VALUE;
-    other.stagedPath.clear();
-}
-
-StagedVolumeCache& StagedVolumeCache::operator=(StagedVolumeCache&& other) noexcept
-{
-    if (this == &other)
-        return *this;
-    if (fileHandle != INVALID_HANDLE_VALUE && fileHandle != nullptr)
-        CloseHandle(fileHandle);
-    if (!stagedPath.empty())
-        DeleteFileW(stagedPath.c_str());
-    stagedPath = std::move(other.stagedPath);
-    targetPath = std::move(other.targetPath);
-    fileHandle = other.fileHandle;
-    other.fileHandle = INVALID_HANDLE_VALUE;
-    other.stagedPath.clear();
-    return *this;
-}
-
-bool WriteVolumeCacheStaging(const VolumeStore& store, std::wstring_view filePath, StagedVolumeCache& stagedOut, DWORD* errorOut)
-{
-    stagedOut = StagedVolumeCache{};
     if (errorOut)
         *errorOut = ERROR_SUCCESS;
     if (filePath.empty() || store.RootPath().empty() || store.RootPath().size() > kMaxRootPathChars) {
@@ -417,75 +372,43 @@ bool WriteVolumeCacheStaging(const VolumeStore& store, std::wstring_view filePat
     hdr.headerChecksum = ComputeHeaderChecksum(hdr);
 
     const std::wstring tmpPath = targetPath + L".tmp." + std::to_wstring(GetCurrentProcessId());
-    ScopedFile file(CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!file.Valid()) {
-        if (errorOut)
-            *errorOut = GetLastError();
-        return false;
-    }
+    bool wroteOk = false;
+    {
+        const ScopedFile file(CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!file.Valid()) {
+            if (errorOut)
+                *errorOut = GetLastError();
+            return false;
+        }
 
-    const bool wroteOk =
-        WriteAll(file.handle, &hdr, sizeof(hdr), errorOut) &&
-        WriteAll(file.handle, store.RootPath().data(), store.RootPath().size() * sizeof(wchar_t), errorOut) &&
-        (records.empty() || WriteAll(file.handle, records.data(), records.size() * sizeof(FileRecord), errorOut)) &&
-        (frns.empty() || WriteAll(file.handle, frns.data(), frns.size() * sizeof(uint64_t), errorOut)) &&
-        (!hasAnyMtime || mtimeMinutes.empty() || WriteAll(file.handle, mtimeMinutes.data(), mtimeMinutes.size() * sizeof(uint32_t), errorOut)) &&
-        (size32.empty() || WriteAll(file.handle, size32.data(), size32.size() * sizeof(uint32_t), errorOut)) &&
-        (largeSizes.empty() || WriteAll(file.handle, largeSizes.data(), largeSizes.size() * sizeof(DiskLargeSize), errorOut)) &&
-        (denseMeta.empty() || WriteAll(file.handle, denseMeta.data(), denseMeta.size() * sizeof(FileMetadata), errorOut)) &&
-        (sparseMeta.empty() || WriteAll(file.handle, sparseMeta.data(), sparseMeta.size() * sizeof(DiskSparseMetadata), errorOut)) &&
-        (poolBytes.empty() || WriteAll(file.handle, poolBytes.data(), poolBytes.size(), errorOut));
+        wroteOk = WriteAll(file.handle, &hdr, sizeof(hdr), errorOut) &&
+                  WriteAll(file.handle, store.RootPath().data(), store.RootPath().size() * sizeof(wchar_t), errorOut) &&
+                  (records.empty() || WriteAll(file.handle, records.data(), records.size() * sizeof(FileRecord), errorOut)) &&
+                  (frns.empty() || WriteAll(file.handle, frns.data(), frns.size() * sizeof(uint64_t), errorOut)) &&
+                  (!hasAnyMtime || mtimeMinutes.empty() || WriteAll(file.handle, mtimeMinutes.data(), mtimeMinutes.size() * sizeof(uint32_t), errorOut)) &&
+                  (size32.empty() || WriteAll(file.handle, size32.data(), size32.size() * sizeof(uint32_t), errorOut)) &&
+                  (largeSizes.empty() || WriteAll(file.handle, largeSizes.data(), largeSizes.size() * sizeof(DiskLargeSize), errorOut)) &&
+                  (denseMeta.empty() || WriteAll(file.handle, denseMeta.data(), denseMeta.size() * sizeof(FileMetadata), errorOut)) &&
+                  (sparseMeta.empty() || WriteAll(file.handle, sparseMeta.data(), sparseMeta.size() * sizeof(DiskSparseMetadata), errorOut)) &&
+                  (poolBytes.empty() || WriteAll(file.handle, poolBytes.data(), poolBytes.size(), errorOut));
+        if (wroteOk && !FlushFileBuffers(file.handle)) {
+            wroteOk = false;
+            if (errorOut)
+                *errorOut = GetLastError();
+        }
+    }
     if (!wroteOk) {
-        file.Close();
         DeleteFileW(tmpPath.c_str());
         return false;
     }
 
-    stagedOut.stagedPath = tmpPath;
-    stagedOut.targetPath = targetPath;
-    stagedOut.fileHandle = file.handle;
-    file.handle = INVALID_HANDLE_VALUE;
-    return true;
-}
-
-bool CommitVolumeCacheStaging(StagedVolumeCache& staged, DWORD* errorOut)
-{
-    if (errorOut)
-        *errorOut = ERROR_SUCCESS;
-    if (staged.fileHandle == INVALID_HANDLE_VALUE || staged.fileHandle == nullptr || staged.stagedPath.empty() || staged.targetPath.empty()) {
-        if (errorOut)
-            *errorOut = ERROR_INVALID_PARAMETER;
-        return false;
-    }
-
-    const bool flushed = FlushFileBuffers(staged.fileHandle) != FALSE;
-    const DWORD flushErr = flushed ? ERROR_SUCCESS : GetLastError();
-    CloseHandle(staged.fileHandle);
-    staged.fileHandle = INVALID_HANDLE_VALUE;
-
-    if (!flushed) {
-        if (errorOut)
-            *errorOut = flushErr;
-        DeleteFileW(staged.stagedPath.c_str());
-        staged.stagedPath.clear();
-        return false;
-    }
-
-    if (!MoveFileExW(staged.stagedPath.c_str(), staged.targetPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    if (!MoveFileExW(tmpPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         if (errorOut)
             *errorOut = GetLastError();
-        DeleteFileW(staged.stagedPath.c_str());
-        staged.stagedPath.clear();
+        DeleteFileW(tmpPath.c_str());
         return false;
     }
-    staged.stagedPath.clear();
     return true;
-}
-
-bool SaveVolumeCache(const VolumeStore& store, std::wstring_view filePath, DWORD* errorOut)
-{
-    StagedVolumeCache staged;
-    return WriteVolumeCacheStaging(store, filePath, staged, errorOut) && CommitVolumeCacheStaging(staged, errorOut);
 }
 
 bool LoadVolumeCache(std::wstring_view filePath, uint32_t expectedSerial, VolumeStore& storeOut, DWORD* errorOut)

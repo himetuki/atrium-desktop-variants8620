@@ -1,6 +1,5 @@
 #include "render/genie_mesh.h"
 #include "render/genie_renderer.h"
-#include "ui/genie_minimize.h"
 #include "ui/window_snapshot.h"
 
 #include <gtest/gtest.h>
@@ -210,44 +209,42 @@ TEST(GenieMeshTest, WindowPictureCache)
     const HWND wA = FakeHwnd(0x101);
     const HWND wB = FakeHwnd(0x102);
     const HWND wC = FakeHwnd(0x103);
-    const FILETIME ft1{100, 1};
-    const FILETIME ft2{200, 1};
 
     atrium::WindowPictureCache cache(entryBytes * 2);
     EXPECT_EQ(atrium::WindowPictureCache::kDefaultMaxBytes, 64ULL * 1024ULL * 1024ULL) << "default cache budget must be 64 MiB";
 
-    EXPECT_TRUE(cache.Put({wA, 10, ft1, 1}, {0, 0, 20, 20}, picA)) << "wA Put within budget must succeed";
+    EXPECT_TRUE(cache.Put({wA, 10, 1}, {0, 0, 20, 20}, picA)) << "wA Put within budget must succeed";
     EXPECT_LE(cache.TotalBytes(), cache.MaxBytes()) << "TotalBytes must remain <= MaxBytes";
-    EXPECT_TRUE(cache.Put({wB, 20, ft1, 1}, {0, 0, 20, 20}, picB)) << "wB Put within budget must succeed";
+    EXPECT_TRUE(cache.Put({wB, 20, 1}, {0, 0, 20, 20}, picB)) << "wB Put within budget must succeed";
     EXPECT_TRUE(cache.Count() == 2 && cache.TotalBytes() == entryBytes * 2 && cache.TotalBytes() <= cache.MaxBytes()) << "cache holds 2 entries within budget";
 
     // Touch wA so wB becomes LRU, then insert wC -> wB must be evicted.
-    EXPECT_NE(cache.Find(wA, 10, ft1, 1), nullptr) << "wA hit expected";
-    EXPECT_TRUE(cache.Put({wC, 30, ft1, 1}, {0, 0, 20, 20}, picC)) << "wC Put within budget must succeed";
+    EXPECT_NE(cache.Find(wA, 10, 1), nullptr) << "wA hit expected";
+    EXPECT_TRUE(cache.Put({wC, 30, 1}, {0, 0, 20, 20}, picC)) << "wC Put within budget must succeed";
     EXPECT_TRUE(cache.Count() == 2 && cache.TotalBytes() == entryBytes * 2 && cache.TotalBytes() <= cache.MaxBytes())
         << "LRU eviction must keep total bytes within budget";
-    EXPECT_EQ(cache.Find(wB, 20, ft1, 1), nullptr) << "wB (LRU) must be evicted";
-    EXPECT_TRUE(cache.Find(wA, 10, ft1, 1) != nullptr && cache.Find(wC, 30, ft1, 1) != nullptr) << "wA and wC must remain cached";
+    EXPECT_EQ(cache.Find(wB, 20, 1), nullptr) << "wB (LRU) must be evicted";
+    EXPECT_TRUE(cache.Find(wA, 10, 1) != nullptr && cache.Find(wC, 30, 1) != nullptr) << "wA and wC must remain cached";
 
     // Minimum generation check does not hit stale generation.
-    EXPECT_EQ(cache.Find(wA, 10, ft1, 2), nullptr) << "older generation must not satisfy higher minGeneration";
+    EXPECT_EQ(cache.Find(wA, 10, 2), nullptr) << "older generation must not satisfy higher minGeneration";
 
-    // Recycled HWND with different PID or creationTime invalidates & erases stale entry.
-    EXPECT_EQ(cache.Find(wA, 99, ft1, 1), nullptr) << "mismatched PID must invalidate recycled HWND";
+    // Recycled HWND with different PID invalidates & erases stale entry.
+    EXPECT_EQ(cache.Find(wA, 99, 1), nullptr) << "mismatched PID must invalidate recycled HWND";
     EXPECT_TRUE(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes()) << "invalidated recycled HWND must be erased";
-    EXPECT_FALSE(cache.Touch(wC, 30, ft2)) << "mismatched creationTime must invalidate recycled HWND";
-    EXPECT_TRUE(cache.Count() == 0 && cache.TotalBytes() == 0 && cache.TotalBytes() <= cache.MaxBytes()) << "invalidated creationTime entry must be erased";
+    EXPECT_TRUE(cache.Touch(wC, 30)) << "matching PID must touch cached entry";
+    EXPECT_FALSE(cache.Touch(wC, 99)) << "mismatched PID must invalidate recycled HWND";
+    EXPECT_TRUE(cache.Count() == 0 && cache.TotalBytes() == 0 && cache.TotalBytes() <= cache.MaxBytes()) << "invalidated PID entry must be erased";
 
     // Hard budget enforcement: single entry larger than MaxBytes is refused without dropping existing entries.
     auto huge = MakeTestPicture(60, 60);
     EXPECT_GT(huge->image.ByteSize(), cache.MaxBytes()) << "test oversized picture must exceed cache MaxBytes";
-    EXPECT_TRUE(cache.Put({wA, 10, ft1, 1}, {}, picA)) << "wA Put within budget must succeed";
-    EXPECT_FALSE(cache.Put({wB, 20, ft1, 1}, {}, huge)) << "oversized entry (> MaxBytes) must be refused";
+    EXPECT_TRUE(cache.Put({wA, 10, 1}, {}, picA)) << "wA Put within budget must succeed";
+    EXPECT_FALSE(cache.Put({wB, 20, 1}, {}, huge)) << "oversized entry (> MaxBytes) must be refused";
     EXPECT_TRUE(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes())
         << "refused oversized entry must preserve existing valid entries and hard budget";
-    EXPECT_TRUE(cache.Find(wA, 10, ft1, 1) != nullptr && cache.Find(wB, 20, ft1, 1) == nullptr)
-        << "existing valid entry remains cached and oversized entry is absent";
-    EXPECT_FALSE(cache.Put({wA, 10, ft1, 2}, {}, huge)) << "oversized replacement for existing HWND must also be refused";
+    EXPECT_TRUE(cache.Find(wA, 10, 1) != nullptr && cache.Find(wB, 20, 1) == nullptr) << "existing valid entry remains cached and oversized entry is absent";
+    EXPECT_FALSE(cache.Put({wA, 10, 2}, {}, huge)) << "oversized replacement for existing HWND must also be refused";
     EXPECT_TRUE(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes())
         << "refused oversized replacement must preserve TotalBytes <= MaxBytes";
 
@@ -255,7 +252,7 @@ TEST(GenieMeshTest, WindowPictureCache)
     EXPECT_TRUE(cache.Count() == 0 && cache.TotalBytes() == 0 && cache.TotalBytes() <= cache.MaxBytes())
         << "SetMaxBytes below existing entry size must evict to satisfy TotalBytes <= MaxBytes";
     cache.SetMaxBytes(0);
-    EXPECT_TRUE(cache.Count() == 0 && cache.TotalBytes() == 0 && !cache.Put({wA, 10, ft1, 1}, {}, picA)) << "SetMaxBytes(0) clears all and refuses Put";
+    EXPECT_TRUE(cache.Count() == 0 && cache.TotalBytes() == 0 && !cache.Put({wA, 10, 1}, {}, picA)) << "SetMaxBytes(0) clears all and refuses Put";
 
     // QueryWindowSnapshotKey checks live valid vs invalid HWNDs.
     HWND msgWin = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -263,7 +260,6 @@ TEST(GenieMeshTest, WindowPictureCache)
     atrium::WindowSnapshotKey queried{};
     EXPECT_TRUE(atrium::QueryWindowSnapshotKey(msgWin, 7, queried)) << "QueryWindowSnapshotKey must succeed for live HWND";
     EXPECT_TRUE(queried.window == msgWin && queried.pid == GetCurrentProcessId() && queried.generation == 7) << "queried key metadata mismatch";
-    EXPECT_TRUE(queried.creationTime.dwLowDateTime != 0 || queried.creationTime.dwHighDateTime != 0) << "queried creationTime must be populated";
     DestroyWindow(msgWin);
     EXPECT_FALSE(atrium::QueryWindowSnapshotKey(nullptr, 1, queried)) << "null HWND must return false";
     EXPECT_FALSE(atrium::QueryWindowSnapshotKey(FakeHwnd(0xDEAD), 1, queried)) << "invalid HWND must return false";
@@ -470,80 +466,13 @@ TEST(GenieMeshTest, SnapshotMatchesLiveIdentity)
 {
     const HWND w1 = FakeHwnd(0x2001);
     const HWND w2 = FakeHwnd(0x2002);
-    const FILETIME ft1{1000, 2};
-    const FILETIME ft2{2000, 2};
 
-    const atrium::WindowSnapshotKey captured{w1, 4242, ft1, 0};
-    EXPECT_TRUE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4242, ft1, 9})) << "matching HWND, PID, and creationTime must pass regardless of generation";
-    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity({w1, 0, ft1, 0}, {w1, 4242, ft1, 1})) << "uncaptured key (pid == 0) must be rejected";
-    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 0, ft1, 1})) << "invalid live key (pid == 0) must be rejected";
-    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4243, ft1, 1})) << "recycled HWND with different PID must be rejected";
-    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4242, ft2, 1}))
-        << "recycled HWND with same PID and different creationTime must be rejected";
-    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w2, 4242, ft1, 1})) << "mismatched non-null HWND must be rejected";
-}
-
-TEST(GenieMeshTest, HardwareFlightLaunchFallback)
-{
-    const HWND w1 = FakeHwnd(0x6001);
-
-    // 1. Overlay creation failure invokes callback immediately once, releases transitions, and does not touch timer or state machine.
-    {
-        int cbCalls = 0;
-        int releaseCalls = 0;
-        int timerCalls = 0;
-        int logCalls = 0;
-        std::function<void()> cb = [&] { ++cbCalls; };
-        const bool ok = atrium::PrepareHardwareFlightLaunch(
-            cb, [] { return false; },
-            [&] {
-                ++timerCalls;
-                return true;
-            },
-            [&] { ++releaseCalls; }, [&](const wchar_t*) { ++logCalls; });
-        EXPECT_TRUE(!ok && cbCalls == 1 && releaseCalls == 1 && timerCalls == 0 && logCalls == 1)
-            << "failed overlay creation must invoke callback once, release transitions, and skip timer";
-        EXPECT_FALSE(cb) << "failed launch must consume callback so it cannot run twice";
-    }
-
-    // 2. State timer setup failure invokes callback immediately once and releases transitions.
-    {
-        int cbCalls = 0;
-        int releaseCalls = 0;
-        int logCalls = 0;
-        std::function<void()> cb = [&] { ++cbCalls; };
-        const bool ok =
-            atrium::PrepareHardwareFlightLaunch(cb, [] { return true; }, [] { return false; }, [&] { ++releaseCalls; }, [&](const wchar_t*) { ++logCalls; });
-        EXPECT_TRUE(!ok && cbCalls == 1 && releaseCalls == 1 && logCalls == 1) << "failed SetTimer must invoke callback once and release transitions";
-        EXPECT_FALSE(cb) << "failed timer setup must consume callback so it cannot run twice";
-    }
-
-    // 3. Successful resource setup preserves callback for state machine ownership without calling it prematurely.
-    {
-        int cbCalls = 0;
-        int releaseCalls = 0;
-        int logCalls = 0;
-        std::function<void()> cb = [&] { ++cbCalls; };
-        const bool ok =
-            atrium::PrepareHardwareFlightLaunch(cb, [] { return true; }, [] { return true; }, [&] { ++releaseCalls; }, [&](const wchar_t*) { ++logCalls; });
-        EXPECT_TRUE(ok && cbCalls == 0 && releaseCalls == 0 && logCalls == 0 && static_cast<bool>(cb))
-            << "successful launch setup must preserve callback for state machine";
-
-        atrium::GenieFlightStateMachine sm;
-        const uint64_t id = sm.BeginMinimize(w1, 100.0, std::move(cb), true);
-        sm.NotifyCoverPresented(id, 116.0);
-        for (const auto& fn : sm.Tick(116.0))
-            fn();
-        EXPECT_EQ(cbCalls, 1) << "preserved callback runs strictly once via state machine";
-    }
-
-    // 4. Null callback on failure releases cleanly without crashing.
-    {
-        int releaseCalls = 0;
-        std::function<void()> emptyCb;
-        const bool ok = atrium::PrepareHardwareFlightLaunch(emptyCb, [] { return false; }, [] { return true; }, [&] { ++releaseCalls; }, [](const wchar_t*) {});
-        EXPECT_TRUE(!ok && releaseCalls == 1) << "null callback on failed setup must still release transitions cleanly";
-    }
+    const atrium::WindowSnapshotKey captured{w1, 4242, 0};
+    EXPECT_TRUE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4242, 9})) << "matching HWND and PID must pass regardless of generation";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity({w1, 0, 0}, {w1, 4242, 1})) << "uncaptured key (pid == 0) must be rejected";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 0, 1})) << "invalid live key (pid == 0) must be rejected";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4243, 1})) << "recycled HWND with different PID must be rejected";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w2, 4242, 1})) << "mismatched non-null HWND must be rejected";
 }
 
 TEST(GenieMeshTest, CoverReadyNotifyInvariants)

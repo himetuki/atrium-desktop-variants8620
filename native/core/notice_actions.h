@@ -28,7 +28,8 @@ struct NoticeAppRouteInput {
 };
 
 bool ShouldOpenSystemNotificationCenter(std::wstring_view source, std::wstring_view appId);
-NoticeAppRoute ChooseNoticeAppRoute(const NoticeAppRouteInput& in);
+bool NoticeMatchesExecutable(std::wstring_view foldedAppId, const std::wstring& exe);
+NoticeAppRoute ChooseNoticeAppRoute(const NoticeAppRouteInput& in, std::wstring_view foldedAppId = {});
 
 struct NoticeActionEnv {
     TrayModel* tray = nullptr;

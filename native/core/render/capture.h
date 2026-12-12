@@ -89,8 +89,6 @@ private:
     float sdrWhiteScale_ = 1.0f;
     ULONGLONG colorCheckedMs_ = 0;
     std::shared_ptr<std::atomic<bool>> active_;
-    struct DuplicatedEventHandle;
-    std::shared_ptr<DuplicatedEventHandle> frameEventCopy_;
     winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice device_{nullptr};
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool pool_{nullptr};
     winrt::Windows::Graphics::Capture::GraphicsCaptureSession session_{nullptr};

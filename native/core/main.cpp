@@ -24,6 +24,7 @@
 #include <dbt.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <wtsapi32.h>
 
 #include <winrt/Windows.Foundation.h>
 
@@ -65,6 +66,8 @@ void CreateHostWindow(HINSTANCE instance)
         wc.hIconSm = wc.hIcon;
     RegisterClassExW(&wc);
     g_app.host = CreateWindowExW(WS_EX_TOOLWINDOW, kHostClass, L"Atrium", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+    if (g_app.host && !WTSRegisterSessionNotification(g_app.host, NOTIFY_FOR_THIS_SESSION))
+        Log(L"core: session notifications unavailable (%lu)", GetLastError());
     g_app.taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     ChangeWindowMessageFilterEx(g_app.host, g_app.taskbarCreated, MSGFLT_ALLOW, nullptr);
 }

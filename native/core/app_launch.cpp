@@ -182,8 +182,7 @@ std::optional<int> HandleLaunchCommand(const CoreLaunchOptions& launch, HINSTANC
     }
     if (launch.desktopAgent)
         return launch.desktopAgentCorePid ?
-                   RunDesktopAgent(launch.desktopAgentCorePid, launch.desktopAgentGeneration, instance ? instance : GetModuleHandleW(nullptr), nullptr, nullptr,
-                                   launch.desktopAgentNonce.empty() ? nullptr : launch.desktopAgentNonce.c_str()) :
+                   RunDesktopAgent(launch.desktopAgentCorePid, launch.desktopAgentGeneration, instance ? instance : GetModuleHandleW(nullptr)) :
                    1;
     if (launch.guard)
         return launch.guardPid ? RunGuard(launch.guardPid, kHostClass, launch.guardGeneration) : 1;

@@ -89,6 +89,10 @@ private:
     static RECT Round(const D2D1_RECT_F& r) { return {Round(r.left), Round(r.top), Round(r.right), Round(r.bottom)}; }
 };
 
+// The painter slides to the outer edge of the window. Keep the shadow inset for small
+// gaps and cover the entire path to the monitor (or work area) edge for larger ones.
+constexpr int BarWindowHeight(int barH, int insetTop, int inset, int margin) { return insetTop + barH + std::max(inset, margin); }
+
 struct BarPlacement {
     BarEdge edge = BarEdge::Bottom;
     RECT monitor{};

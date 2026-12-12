@@ -12,6 +12,18 @@ using namespace atrium::tray;
 
 namespace {
 
+TEST(TrayProtocolTest, RestoreOnlyWhenMaximizedWindowSpillsOverMenuBar)
+{
+    const MONITORINFO display{sizeof(MONITORINFO), {0, 0, 3200, 2000}, {0, 42, 3200, 2000}};
+    const TrayRestore before{nullptr, 0, display.rcWork};
+    EXPECT_TRUE(before.NeedsCorrection(display, RECT{-11, -11, 3211, 2011}));
+    EXPECT_FALSE(before.NeedsCorrection(display, display.rcWork));
+    EXPECT_FALSE(before.NeedsCorrection(display, RECT{-11, 31, 3211, 2011}));
+    EXPECT_FALSE(before.NeedsCorrection(display, RECT{0, 0, 1600, 2000}));
+    const TrayRestore fullscreen{nullptr, 0, display.rcMonitor};
+    EXPECT_FALSE(fullscreen.NeedsCorrection(display, display.rcMonitor));
+}
+
 TEST(TrayProtocolTest, CallbackSequencesAndEncoding)
 {
     using V = std::vector<UINT>;
@@ -75,7 +87,7 @@ TEST(TrayProtocolTest, YieldPolicyRapidLoss)
     using atrium::TrayHostYieldPolicy;
     using atrium::TrayHostYieldReason;
 
-    // 2. RapidLoss debounces losses < kLossSampleMs, trips on the 6th sampled loss within 5s with progressive backoff, and resets on OnFirst().
+    // 2. RapidLoss debounces losses < kLossSampleMs, trips on the 6th sampled loss within 5s with a flat 60s backoff, and resets on OnFirst().
     TrayHostYieldPolicy p;
     p.OnShellPid(100, false);
     bool newlyYielded = false;
@@ -97,7 +109,7 @@ TEST(TrayProtocolTest, YieldPolicyRapidLoss)
     EXPECT_FALSE(p.OnFirst()) << "OnFirst resets rapidLosses mid-burst";
     EXPECT_EQ(p.rapidLosses, 0) << "OnFirst resets rapidLosses mid-burst";
 
-    // 6 sampled losses within 5s trips RapidLoss (initial 10s backoff, expiring at 25000).
+    // 6 sampled losses within 5s trips RapidLoss (60s backoff, expiring at 75000).
     for (int i = 0; i < 5; ++i) {
         EXPECT_TRUE(p.OnExplorerFirst(10000 + ULONGLONG(i) * 500, newlyYielded)) << "losses 1..5 within 5s allow reclaim";
         EXPECT_FALSE(newlyYielded) << "losses 1..5 within 5s allow reclaim";
@@ -107,14 +119,14 @@ TEST(TrayProtocolTest, YieldPolicyRapidLoss)
     EXPECT_TRUE(newlyYielded) << "6th loss within 5s trips RapidLoss";
     EXPECT_TRUE(p.Yielded()) << "6th loss within 5s trips RapidLoss";
     EXPECT_EQ(p.Reason(), TrayHostYieldReason::RapidLoss) << "6th loss within 5s trips RapidLoss";
-    EXPECT_FALSE(p.OnExplorerFirst(24999, newlyYielded)) << "stays yielded before initial 10s backoff expires";
-    EXPECT_FALSE(newlyYielded) << "stays yielded before initial 10s backoff expires";
-    EXPECT_TRUE(p.Yielded()) << "stays yielded before initial 10s backoff expires";
-    EXPECT_EQ(p.Reason(), TrayHostYieldReason::RapidLoss) << "stays yielded before initial 10s backoff expires";
-    EXPECT_TRUE(p.OnExplorerFirst(25000, newlyYielded)) << "retries and clears yield once initial 10s backoff expires";
-    EXPECT_FALSE(newlyYielded) << "retries and clears yield once initial 10s backoff expires";
-    EXPECT_FALSE(p.Yielded()) << "retries and clears yield once initial 10s backoff expires";
-    EXPECT_EQ(p.Reason(), TrayHostYieldReason::None) << "retries and clears yield once initial 10s backoff expires";
+    EXPECT_FALSE(p.OnExplorerFirst(74999, newlyYielded)) << "stays yielded before 60s backoff expires";
+    EXPECT_FALSE(newlyYielded) << "stays yielded before 60s backoff expires";
+    EXPECT_TRUE(p.Yielded()) << "stays yielded before 60s backoff expires";
+    EXPECT_EQ(p.Reason(), TrayHostYieldReason::RapidLoss) << "stays yielded before 60s backoff expires";
+    EXPECT_TRUE(p.OnExplorerFirst(75000, newlyYielded)) << "retries and clears yield once 60s backoff expires";
+    EXPECT_FALSE(newlyYielded) << "retries and clears yield once 60s backoff expires";
+    EXPECT_FALSE(p.Yielded()) << "retries and clears yield once 60s backoff expires";
+    EXPECT_EQ(p.Reason(), TrayHostYieldReason::None) << "retries and clears yield once 60s backoff expires";
     EXPECT_FALSE(p.OnFirst()) << "OnFirst resets count after backoff recovery";
     EXPECT_EQ(p.rapidLosses, 0) << "OnFirst resets count after backoff recovery";
 }

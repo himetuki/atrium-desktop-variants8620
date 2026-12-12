@@ -614,18 +614,6 @@ TEST(PrivilegeLifecycleTest, DesktopAgentLaunchArgs)
         EXPECT_EQ(trailingGen.desktopAgentGeneration, 0ULL) << "trailing --agent-gen leaves desktopAgentGeneration=0";
         EXPECT_TRUE(guardGen.guard && guardGen.guardPid == 4242 && guardGen.guardGeneration == 77) << "--guard-gen 77 parses guardGeneration";
     }
-    {
-        const CoreLaunchOptions validNonce = ParseCoreLaunchOptions({L"Atrium.exe", L"--agent-nonce", L"0123456789abcdefABCDEF"});
-        const CoreLaunchOptions badHexNonce = ParseCoreLaunchOptions({L"Atrium.exe", L"--agent-nonce", L"01234567zzzz"});
-        const CoreLaunchOptions tooLongNonce = ParseCoreLaunchOptions({L"Atrium.exe", L"--agent-nonce", std::wstring(65, L'a')});
-        const CoreLaunchOptions emptyNonce = ParseCoreLaunchOptions({L"Atrium.exe", L"--agent-nonce", L""});
-        const CoreLaunchOptions trailingNonce = ParseCoreLaunchOptions({L"Atrium.exe", L"--agent-nonce"});
-        EXPECT_EQ(validNonce.desktopAgentNonce, L"0123456789abcdefABCDEF") << "--agent-nonce accepts valid ASCII hex token";
-        EXPECT_TRUE(badHexNonce.desktopAgentNonce.empty()) << "--agent-nonce rejects non-hex characters";
-        EXPECT_TRUE(tooLongNonce.desktopAgentNonce.empty()) << "--agent-nonce rejects tokens longer than 64 chars";
-        EXPECT_TRUE(emptyNonce.desktopAgentNonce.empty()) << "--agent-nonce rejects empty token";
-        EXPECT_TRUE(trailingNonce.desktopAgentNonce.empty()) << "trailing --agent-nonce leaves desktopAgentNonce empty";
-    }
 }
 
 TEST(PrivilegeLifecycleTest, GuardAgentPidFile)

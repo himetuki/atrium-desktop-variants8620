@@ -6,6 +6,8 @@
 #include "shell/task_rules.h"
 
 #include <windows.h>
+#include <shobjidl.h>
+#include <winrt/base.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +54,7 @@ struct TaskModel::Impl {
     std::function<void(HWND)> onFlash;
     std::function<void(HWND)> onForeground;
     bool comOwned = false;
+    winrt::com_ptr<IVirtualDesktopManager> desktops;
     UINT shellHookMsg = 0, readyMsg = 0, restoreMsg = 0;
     std::vector<HWINEVENTHOOK> hooks;
     bool shellHooked = false, timerArmed = false, restoreTimerArmed = false, closeTimerArmed = false, reidentifyTimerArmed = false, dirty = true,
@@ -77,6 +80,7 @@ struct TaskModel::Impl {
     std::unordered_set<std::wstring> namesRequested;
     std::unordered_map<std::wstring, uint64_t> iconVersion;
     std::vector<PendingRestore> pendingRestores;
+    ExplorerLaunchFocus explorerFocus;
     std::vector<PendingClose> pendingCloses;
 
     std::unique_ptr<detail::TaskIconWorker> iconWorker;
@@ -136,6 +140,7 @@ struct TaskModel::Impl {
     void EnqueuePendingClose(HWND window, DWORD pid, bool wasVisible, bool wasIconic);
     void ProcessPendingCloses();
     void Activate(const std::wstring& key, HMONITOR monitor);
+    void FinishExplorerLaunch();
     std::vector<AppProcessIdentity> TerminationTargets(const std::wstring& key) const;
     std::wstring PinTarget(const std::wstring& key) const;
     PinnedApp PinFor(const std::wstring& key) const;

@@ -96,7 +96,7 @@ private:
     VARIANT var_{};
 };
 
-bool VerifyExplorerComTarget(HWND hwnd, bool requireMediumShell, bool verifyCallerMatchesPreference = false)
+bool VerifyExplorerComTarget(HWND hwnd, bool requireMediumShell)
 {
     if (!hwnd)
         return false;
@@ -112,16 +112,6 @@ bool VerifyExplorerComTarget(HWND hwnd, bool requireMediumShell, bool verifyCall
     if (!selfSec.valid || !targetSec.valid || targetSec.sessionId != selfSec.sessionId || targetSec.hasUiAccess ||
         _wcsicmp(targetSec.userSid.c_str(), selfSec.userSid.c_str()) != 0)
         return false;
-    if (verifyCallerMatchesPreference) {
-        const PrivilegeMode expectedMode = requireMediumShell ? PrivilegeMode::Standard : PrivilegeMode::ElevatedUnified;
-        if (!CallerAllowsExplorerShellPreference(expectedMode, selfSec) || (selfSec.isUacLimitedFiltered && !targetSec.isUacLimitedFiltered) ||
-            targetSec.logonId.LowPart != selfSec.logonId.LowPart || targetSec.logonId.HighPart != selfSec.logonId.HighPart)
-            return false;
-        winrt::handle selfToken, targetToken;
-        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, selfToken.put()) || !OpenProcessToken(proc.get(), TOKEN_QUERY, targetToken.put()) ||
-            !CallerTokenSubsumesTarget(selfToken.get(), targetToken.get()))
-            return false;
-    }
     if (requireMediumShell)
         return !targetSec.isElevated && targetSec.integrityRid == SECURITY_MANDATORY_MEDIUM_RID;
     return targetSec.isElevated == selfSec.isElevated && targetSec.integrityRid == selfSec.integrityRid;
@@ -183,7 +173,7 @@ LaunchResult LaunchViaExplorerToken(const LaunchRequest& request)
     DWORD shellPid = 0;
     if (shellWindow)
         GetWindowThreadProcessId(shellWindow, &shellPid);
-    if (!shellWindow || !shellPid || !VerifyExplorerComTarget(shellWindow, true))
+    if (!shellWindow || !shellPid)
         return LaunchResult{LaunchOutcome::Failed, ERROR_ACCESS_DENIED, nullptr};
 
     const winrt::handle shellProc{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid)};
@@ -192,7 +182,7 @@ LaunchResult LaunchViaExplorerToken(const LaunchRequest& request)
 
     const ProcessSecurityContext& selfSec = SelfSecurityContext();
     const ProcessSecurityContext shellSec = QueryProcessSecurityContext(shellProc.get());
-    if (!selfSec.valid || !shellSec.valid || shellSec.isElevated || shellSec.integrityRid != SECURITY_MANDATORY_MEDIUM_RID ||
+    if (!selfSec.valid || !shellSec.valid || shellSec.isElevated || shellSec.integrityRid != SECURITY_MANDATORY_MEDIUM_RID || shellSec.hasUiAccess ||
         shellSec.sessionId != selfSec.sessionId || _wcsicmp(shellSec.userSid.c_str(), selfSec.userSid.c_str()) != 0) {
         return LaunchResult{LaunchOutcome::Failed, ERROR_ACCESS_DENIED, nullptr};
     }
@@ -230,8 +220,7 @@ LaunchResult LaunchViaExplorerToken(const LaunchRequest& request)
     return LaunchResult{LaunchOutcome::Succeeded, 0, processOut};
 }
 
-LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request, bool requireMediumShell = true, bool* shellExecuteInvoked = nullptr,
-                                        bool verifyCallerMatchesPreference = false)
+LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request, bool requireMediumShell = true, bool* shellExecuteInvoked = nullptr)
 {
     if (shellExecuteInvoked)
         *shellExecuteInvoked = false;
@@ -240,7 +229,7 @@ LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request, bool requi
         return LaunchResult{LaunchOutcome::Failed, ERROR_SERVICE_NOT_ACTIVE, nullptr};
     if (IsHungAppWindow(shellWindow) || !ShellResponsive(shellWindow, 300, true))
         return LaunchResult{LaunchOutcome::TimedOutOrUnknown, ERROR_TIMEOUT, nullptr};
-    if (!VerifyExplorerComTarget(shellWindow, requireMediumShell, verifyCallerMatchesPreference))
+    if (!VerifyExplorerComTarget(shellWindow, requireMediumShell))
         return LaunchResult{LaunchOutcome::Failed, ERROR_ACCESS_DENIED, nullptr};
 
     winrt::com_ptr<IShellWindows> shellWindows;
@@ -256,7 +245,7 @@ LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request, bool requi
     if (hr != S_OK || !desktopDisp || desktopHwnd == 0)
         return LaunchResult{LaunchOutcome::Failed, FAILED(hr) ? static_cast<DWORD>(hr) : ERROR_NOT_FOUND, nullptr};
     const HWND desktop = reinterpret_cast<HWND>(static_cast<LONG_PTR>(desktopHwnd));
-    if (!VerifyExplorerComTarget(desktop, requireMediumShell, verifyCallerMatchesPreference))
+    if (!VerifyExplorerComTarget(desktop, requireMediumShell))
         return LaunchResult{LaunchOutcome::Failed, ERROR_ACCESS_DENIED, nullptr};
 
     auto serviceProvider = desktopDisp.try_as<IServiceProvider>();
@@ -320,7 +309,7 @@ LaunchResult ExecutePreferredDirectOrExplorer(const LaunchRequest& request, Expl
 {
     if (mode != ExplorerShellMode::DirectOnly) {
         bool invoked = false;
-        const LaunchResult comRes = ExecuteExplorerComDispatch(request, mode == ExplorerShellMode::PreferMediumShellWithFallback, &invoked, true);
+        const LaunchResult comRes = ExecuteExplorerComDispatch(request, mode == ExplorerShellMode::PreferMediumShellWithFallback, &invoked);
         if (invoked && comRes.outcome != LaunchOutcome::Failed)
             return comRes;
     }

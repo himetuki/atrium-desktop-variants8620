@@ -213,7 +213,6 @@ void AbortStuckShutdown(HANDLE mutex, const wchar_t* reason)
 struct RemoteDropPayload {
     std::wstring key;
     std::vector<std::wstring> paths;
-    uint64_t epoch = 0;
 };
 
 void InitializeDesktopAgent()
@@ -241,8 +240,8 @@ void InitializeDesktopAgent()
         if (!g_app.desktopAgentStopping.load() && g_app.tray)
             g_app.tray->NotifyRemoteChanged(true);
     };
-    cb.onDragOverEpoch = [](POINT pt, uint64_t epoch) -> AgentDragOverResult {
-        if (g_app.desktopAgentStopping.load() || !g_app.desktopAgent || !g_app.desktopAgent->IsActiveEpoch(epoch))
+    cb.onDragOver = [](POINT pt) -> AgentDragOverResult {
+        if (g_app.desktopAgentStopping.load())
             return {};
         HWND host = g_app.host;
         if (!host)
@@ -253,7 +252,6 @@ void InitializeDesktopAgent()
             seq = ++g_app.remoteDragOver.seq;
             if (seq == 0)
                 seq = ++g_app.remoteDragOver.seq;
-            g_app.remoteDragOver.epoch = epoch;
             g_app.remoteDragOver.pt = pt;
             g_app.remoteDragOver.done = false;
             g_app.remoteDragOver.allow = false;
@@ -263,20 +261,18 @@ void InitializeDesktopAgent()
         if (!SendMessageTimeoutW(host, WM_ATRIUM_AGENT_DRAG_OVER, static_cast<WPARAM>(seq), 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, &answer))
             return {};
         std::lock_guard g(g_app.remoteDragOver.mutex);
-        if (seq != g_app.remoteDragOver.seq || !g_app.remoteDragOver.done || !g_app.desktopAgent || !g_app.desktopAgent->IsActiveEpoch(epoch))
+        if (seq != g_app.remoteDragOver.seq || !g_app.remoteDragOver.done)
             return {};
         return {g_app.remoteDragOver.allow, g_app.remoteDragOver.key};
     };
-    cb.onDragLeaveEpoch = [](uint64_t epoch) {
-        if (!g_app.desktopAgentStopping.load() && g_app.host && g_app.desktopAgent && g_app.desktopAgent->IsActiveEpoch(epoch))
-            PostMessageW(g_app.host, WM_ATRIUM_AGENT_DRAG_LEAVE, static_cast<WPARAM>(epoch), 0);
+    cb.onDragLeave = [] {
+        if (!g_app.desktopAgentStopping.load() && g_app.host)
+            PostMessageW(g_app.host, WM_ATRIUM_AGENT_DRAG_LEAVE, 0, 0);
     };
-    cb.onDropFilesAcceptedEpoch = [](const std::wstring& key, const std::vector<std::wstring>& paths, uint64_t epoch) -> bool {
-        if (g_app.desktopAgentStopping.load() || !g_app.host || key.empty() || paths.empty() || !g_app.desktopAgent ||
-            !g_app.desktopAgent->IsActiveEpoch(epoch)) {
+    cb.onDropFiles = [](const std::wstring& key, const std::vector<std::wstring>& paths) -> bool {
+        if (g_app.desktopAgentStopping.load() || !g_app.host || key.empty() || paths.empty())
             return false;
-        }
-        return PostOwned(g_app.host, WM_ATRIUM_AGENT_DROP_FILES, 0, std::make_unique<RemoteDropPayload>(RemoteDropPayload{key, paths, epoch}));
+        return PostOwned(g_app.host, WM_ATRIUM_AGENT_DROP_FILES, 0, std::make_unique<RemoteDropPayload>(RemoteDropPayload{key, paths}));
     };
     DesktopAgentClientOptions opts;
     opts.corePid = GetCurrentProcessId();
@@ -685,32 +681,26 @@ void HandleAgentDragOverMessage(WPARAM w)
         return;
     const auto seq = static_cast<uint32_t>(w);
     POINT pt{};
-    uint64_t epoch = 0;
     {
         std::lock_guard g(g_app.remoteDragOver.mutex);
         if (seq != g_app.remoteDragOver.seq)
             return;
         pt = g_app.remoteDragOver.pt;
-        epoch = g_app.remoteDragOver.epoch;
     }
     bool allow = false;
     std::wstring key;
-    const bool ran = g_app.desktopAgent && g_app.desktopAgent->RunIfActiveEpoch(epoch, [&] {
-        Bar* hitBar = nullptr;
-        ForBars([&](Bar& bar) {
-            const RECT r = bar.DropBarRect();
-            if (!hitBar && !IsRectEmpty(&r) && PtInRect(&r, pt))
-                hitBar = &bar;
-        });
-        ForBars([&](Bar& bar) {
-            if (&bar == hitBar)
-                allow = bar.ApplyRemoteFileDragOver(pt, key);
-            else
-                bar.ApplyRemoteFileDragLeave();
-        });
+    Bar* hitBar = nullptr;
+    ForBars([&](Bar& bar) {
+        const RECT r = bar.DropBarRect();
+        if (!hitBar && !IsRectEmpty(&r) && PtInRect(&r, pt))
+            hitBar = &bar;
     });
-    if (!ran)
-        allow = false, key.clear();
+    ForBars([&](Bar& bar) {
+        if (&bar == hitBar)
+            allow = bar.ApplyRemoteFileDragOver(pt, key);
+        else
+            bar.ApplyRemoteFileDragLeave();
+    });
     std::lock_guard g(g_app.remoteDragOver.mutex);
     if (seq == g_app.remoteDragOver.seq) {
         g_app.remoteDragOver.allow = allow;
@@ -719,37 +709,29 @@ void HandleAgentDragOverMessage(WPARAM w)
     }
 }
 
-void HandleAgentDragLeaveMessage(WPARAM w)
+void HandleAgentDragLeaveMessage()
 {
-    if (g_app.desktopAgentStopping.load() || !g_app.bar)
-        return;
-    if (w == 0) {
+    if (!g_app.desktopAgentStopping.load() && g_app.bar)
         ForBars([](Bar& bar) { bar.ApplyRemoteFileDragLeave(); });
-        return;
-    }
-    if (g_app.desktopAgent)
-        g_app.desktopAgent->RunIfActiveEpoch(static_cast<uint64_t>(w), [] { ForBars([](Bar& bar) { bar.ApplyRemoteFileDragLeave(); }); });
 }
 
 void HandleAgentDropFilesMessage(LPARAM l)
 {
     const auto payload = TakePosted<RemoteDropPayload>(l);
-    if (!payload || g_app.desktopAgentStopping.load() || !g_app.bar || !g_app.desktopAgent)
+    if (!payload || g_app.desktopAgentStopping.load() || !g_app.bar)
         return;
-    g_app.desktopAgent->RunIfActiveEpoch(payload->epoch, [&] {
-        Bar* target = nullptr;
-        POINT cursor{};
-        if (GetCursorPos(&cursor)) {
-            ForBars([&](Bar& bar) {
-                const RECT r = bar.DropBarRect();
-                if (!target && !IsRectEmpty(&r) && PtInRect(&r, cursor))
-                    target = &bar;
-            });
-        }
-        if (!target)
-            target = &ActiveBar();
-        target->ApplyRemoteDropFiles(payload->key, payload->paths);
-    });
+    Bar* target = nullptr;
+    POINT cursor{};
+    if (GetCursorPos(&cursor)) {
+        ForBars([&](Bar& bar) {
+            const RECT r = bar.DropBarRect();
+            if (!target && !IsRectEmpty(&r) && PtInRect(&r, cursor))
+                target = &bar;
+        });
+    }
+    if (!target)
+        target = &ActiveBar();
+    target->ApplyRemoteDropFiles(payload->key, payload->paths);
 }
 
 void ShutdownApp(HANDLE mutex, std::thread& startupThread)

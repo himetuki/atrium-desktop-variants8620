@@ -109,6 +109,7 @@ TaskModel::Impl::Impl(HWND window, std::function<void()> changed, std::function<
       shellHooked(RegisterShellHookWindow(window) != FALSE)
 {
     g_self = this;
+    CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_ALL, IID_PPV_ARGS(desktops.put()));
     if (!shellHooked)
         Log(L"tasks: RegisterShellHookWindow failed (%lu); no flash notifications", GetLastError());
     iconWorker = std::make_unique<detail::TaskIconWorker>(window, readyMsg);
@@ -149,6 +150,7 @@ TaskModel::Impl::~Impl()
         KillTimer(ui, kReidentifyTimerId);
     fallback.reset();
     iconWorker.reset();
+    desktops = nullptr;
     if (comOwned)
         CoUninitialize();
     g_self = nullptr;
@@ -292,6 +294,8 @@ void TaskModel::Impl::Tick()
         dirty = false;
         Rescan();
         changed = Rebuild();
+        if (explorerFocus.previous)
+            FinishExplorerLaunch();
     }
     if (changed || notify) {
         notify = false;
@@ -328,9 +332,10 @@ void TaskModel::Impl::Rescan()
         DWORD pid = 0;
         wchar_t cls[256] = {};
         std::wstring title;
-        if (!detail::IsTaskAppWindow(h, pid, cls, ARRAYSIZE(cls), title))
-            continue;
         auto it = infos.find(h);
+        const DWORD previousPid = it == infos.end() ? 0 : it->second.pid;
+        if (!detail::IsTaskAppWindow(h, previousPid, desktops.get(), pid, cls, ARRAYSIZE(cls), title))
+            continue;
         if (it == infos.end() || it->second.pid != pid) {
             it = infos.insert_or_assign(h, detail::ComputeTaskWinInfo(h, pid, cls)).first;
             if (InfoNeedsReidentify(it->second))

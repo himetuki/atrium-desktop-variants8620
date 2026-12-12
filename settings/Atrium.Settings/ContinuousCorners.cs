@@ -111,12 +111,11 @@ public sealed partial class ContinuousCorners : DependencyObject
     private sealed class State
     {
         private readonly FrameworkElement _element;
-        private readonly DependencyProperty _radiusProperty, _backgroundProperty, _strokeProperty, _thicknessProperty;
+        private readonly DependencyProperty _radiusProperty, _backgroundProperty, _strokeProperty;
         private AnalyticBrush? _fill;
         private AnalyticBrush? _outline;
         private SpriteVisual? _outlineVisual;
-        private bool _changing, _callbacksRegistered;
-        private long _bgToken, _strokeToken, _radiusToken, _thicknessToken;
+        private bool _changing;
         internal double Corner;
         internal Brush? Background;
         private Brush? _stroke;
@@ -135,13 +134,12 @@ public sealed partial class ContinuousCorners : DependencyObject
         internal State(FrameworkElement element)
         {
             _element = element;
-            (_radiusProperty, _backgroundProperty, _strokeProperty, _thicknessProperty) = element switch
+            (_radiusProperty, _backgroundProperty, _strokeProperty) = element switch
             {
-                Border => (Border.CornerRadiusProperty, Border.BackgroundProperty, Border.BorderBrushProperty, Border.BorderThicknessProperty),
-                Grid => (Grid.CornerRadiusProperty, Panel.BackgroundProperty, Grid.BorderBrushProperty, Grid.BorderThicknessProperty),
-                ContentPresenter => (ContentPresenter.CornerRadiusProperty, ContentPresenter.BackgroundProperty,
-                    ContentPresenter.BorderBrushProperty, ContentPresenter.BorderThicknessProperty),
-                Rectangle => (Rectangle.RadiusXProperty, Shape.FillProperty, Shape.StrokeProperty, Shape.StrokeThicknessProperty),
+                Border => (Border.CornerRadiusProperty, Border.BackgroundProperty, Border.BorderBrushProperty),
+                Grid => (Grid.CornerRadiusProperty, Panel.BackgroundProperty, Grid.BorderBrushProperty),
+                ContentPresenter => (ContentPresenter.CornerRadiusProperty, ContentPresenter.BackgroundProperty, ContentPresenter.BorderBrushProperty),
+                Rectangle => (Rectangle.RadiusXProperty, Shape.FillProperty, Shape.StrokeProperty),
                 _ => throw new InvalidOperationException(),
             };
             Corner = Radius(element);
@@ -149,48 +147,38 @@ public sealed partial class ContinuousCorners : DependencyObject
             _baseStroke = (Brush?)element.GetValue(_strokeProperty);
             Background = GetPaint(element) ?? _baseBackground;
             _stroke = GetEdge(element) ?? _baseStroke;
-            RegisterCallbacks();
+            element.RegisterPropertyChangedCallback(_backgroundProperty, (_, _) =>
+            {
+                if (_changing) return;
+                Background = (Brush?)element.GetValue(_backgroundProperty);
+                Update();
+            });
+            element.RegisterPropertyChangedCallback(_strokeProperty, (_, _) =>
+            {
+                if (_changing) return;
+                _stroke = (Brush?)element.GetValue(_strokeProperty);
+                Update();
+            });
+            element.RegisterPropertyChangedCallback(_radiusProperty, (_, _) =>
+            {
+                if (_changing) return;
+                Corner = Radius(element);
+                Update();
+            });
+            var thicknessProperty = element switch
+            {
+                Border => Border.BorderThicknessProperty,
+                Grid => Grid.BorderThicknessProperty,
+                ContentPresenter => ContentPresenter.BorderThicknessProperty,
+                _ => Shape.StrokeThicknessProperty,
+            };
+            element.RegisterPropertyChangedCallback(thicknessProperty, (_, _) => { if (!_changing) Update(); });
             element.SizeChanged += (_, _) => Update();
             element.ActualThemeChanged += (_, _) => Update();
             element.Unloaded += (_, _) => OnUnloaded();
             element.Loaded += (_, _) => OnLoaded();
             AttachFocus();
             Update();
-        }
-
-        private void RegisterCallbacks()
-        {
-            if (_callbacksRegistered) return;
-            _callbacksRegistered = true;
-            _bgToken = _element.RegisterPropertyChangedCallback(_backgroundProperty, (_, _) =>
-            {
-                if (_changing) return;
-                Background = (Brush?)_element.GetValue(_backgroundProperty);
-                Update();
-            });
-            _strokeToken = _element.RegisterPropertyChangedCallback(_strokeProperty, (_, _) =>
-            {
-                if (_changing) return;
-                _stroke = (Brush?)_element.GetValue(_strokeProperty);
-                Update();
-            });
-            _radiusToken = _element.RegisterPropertyChangedCallback(_radiusProperty, (_, _) =>
-            {
-                if (_changing) return;
-                Corner = Radius(_element);
-                Update();
-            });
-            _thicknessToken = _element.RegisterPropertyChangedCallback(_thicknessProperty, (_, _) => { if (!_changing) Update(); });
-        }
-
-        private void UnregisterCallbacks()
-        {
-            if (!_callbacksRegistered) return;
-            _callbacksRegistered = false;
-            _element.UnregisterPropertyChangedCallback(_backgroundProperty, _bgToken);
-            _element.UnregisterPropertyChangedCallback(_strokeProperty, _strokeToken);
-            _element.UnregisterPropertyChangedCallback(_radiusProperty, _radiusToken);
-            _element.UnregisterPropertyChangedCallback(_thicknessProperty, _thicknessToken);
         }
 
         private void AttachFocus()
@@ -208,14 +196,12 @@ public sealed partial class ContinuousCorners : DependencyObject
 
         private void OnLoaded()
         {
-            RegisterCallbacks();
             AttachFocus();
             Update();
         }
 
         private void OnUnloaded()
         {
-            UnregisterCallbacks();
             _fill?.DisposeNative();
             _fill = null;
             _outline?.DisposeNative();
@@ -276,7 +262,7 @@ public sealed partial class ContinuousCorners : DependencyObject
 
         private void Update()
         {
-            if (_element.ActualWidth <= 0 || _element.ActualHeight <= 0) return;
+            if (!_element.IsLoaded || _element.ActualWidth <= 0 || _element.ActualHeight <= 0) return;
             _changing = true;
             try
             {

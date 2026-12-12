@@ -1,6 +1,5 @@
 #include "shell/taskbar_visibility.h"
 #include "shell/tray_pointer.h"
-#include "ui/tray_panel.h"
 
 #include <gtest/gtest.h>
 
@@ -229,32 +228,6 @@ TEST(TrayInteractionTest, TaskbarVisibilityAndExitRestore)
     EXPECT_FALSE(visibility.ShouldHide()) << "exit restoration wins when the final click completes";
     visibility.hidden = false;
     EXPECT_FALSE(visibility.ShouldHide()) << "turning user hide setting off is preserved";
-}
-
-TEST(TrayInteractionTest, TraySettleDecisionDefersOnlyDuringRecentShellTrayClick)
-{
-    EXPECT_EQ(DecideTraySettle(true, false, false, false, 1000, 500), TraySettleAction::KeepOpen) << "#393: active popup session manages its own lifetime";
-    EXPECT_EQ(DecideTraySettle(false, true, false, false, 1000, 500), TraySettleAction::KeepOpen) << "#393: panel still in foreground stays open";
-
-    // Standard 500ms double-click time.
-    EXPECT_EQ(DecideTraySettle(false, false, true, true, 0, 500), TraySettleAction::Defer)
-        << "#393: Shell_TrayWnd foreground right after a click defers settle";
-    EXPECT_EQ(DecideTraySettle(false, false, true, true, 499, 500), TraySettleAction::Defer);
-    EXPECT_EQ(DecideTraySettle(false, false, true, true, 500, 500), TraySettleAction::Close)
-        << "#393: expired Shell_TrayWnd grace window closes instead of stranding panel";
-
-    // Longer 800ms double-click time.
-    EXPECT_EQ(DecideTraySettle(false, false, true, true, 600, 800), TraySettleAction::Defer);
-    EXPECT_EQ(DecideTraySettle(false, false, true, true, 799, 800), TraySettleAction::Defer);
-    EXPECT_EQ(DecideTraySettle(false, false, true, true, 800, 800), TraySettleAction::Close);
-
-    // Shorter 200ms double-click time.
-    EXPECT_EQ(DecideTraySettle(false, false, true, true, 199, 200), TraySettleAction::Defer);
-    EXPECT_EQ(DecideTraySettle(false, false, true, true, 200, 200), TraySettleAction::Close);
-
-    EXPECT_EQ(DecideTraySettle(false, false, true, false, 50, 500), TraySettleAction::Close)
-        << "#393: Shell_TrayWnd foreground without a recent icon click closes immediately";
-    EXPECT_EQ(DecideTraySettle(false, false, false, true, 50, 500), TraySettleAction::Close) << "#393: non-shell foreground closes panel";
 }
 
 } // namespace

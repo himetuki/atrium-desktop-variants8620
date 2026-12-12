@@ -19,6 +19,8 @@
 #include <utility>
 #include <vector>
 
+struct IVirtualDesktopManager;
+
 namespace atrium {
 
 struct TaskItem {
@@ -180,11 +182,12 @@ struct TaskPin {
     bool specific = false;
     bool webApp = false;
     bool installedWebApp = false;
+    bool plainExplorer = false;
 };
 
 std::wstring TaskHwndKey(HWND h);
 TaskWinInfo ComputeTaskWinInfo(HWND h, DWORD pid, const wchar_t* cls);
-bool IsTaskAppWindow(HWND h, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title);
+bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title);
 bool ReadTaskLink(const std::wstring& path, std::wstring& target, std::wstring& aumid, std::wstring* args = nullptr);
 std::wstring TaskFileDescription(const std::wstring& path);
 std::wstring TaskShellDisplayName(const std::wstring& parsingName);

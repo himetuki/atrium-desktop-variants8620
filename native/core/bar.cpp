@@ -257,8 +257,6 @@ Bar::~Bar()
     DetachInput();
     if (!StopRendering(1500) && render_.joinable())
         render_.join();
-    if (renderDumpThread_.joinable())
-        renderDumpThread_.join();
     if (dropTarget_)
         RevokeDragDrop(input_);
     dropTarget_ = nullptr;
@@ -288,7 +286,7 @@ void Bar::DetachInput()
     nearTimerMs_ = 0;
     if (tooltip_)
         tooltip_->Hide(false);
-    if (appBar_ || appBarRemovePending_)
+    if (appBar_.Active())
         UpdateAppBar(nullptr, RECT{}, 0);
 }
 
@@ -296,8 +294,7 @@ void Bar::OnTaskbarCreated()
 {
     if (inputDetached_)
         return;
-    appBarNeedsReRegister_ = true;
-    appBarWant_ = RECT{};
+    appBar_.MarkNeedsReRegister();
     Relayout();
 }
 
@@ -360,137 +357,26 @@ LRESULT CALLBACK Bar::VisualProc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
-void Bar::ReleaseAppBar(HWND currentTray, DWORD currentPid)
-{
-    if (!appBar_ && !appBarRemovePending_)
-        return;
-    APPBARDATA abd{sizeof(abd)};
-    abd.hWnd = input_;
-    const bool shellGoneOrReplaced = !currentTray || currentTray != appBarShellTray_ || (appBarShellPid_ != 0 && currentPid != appBarShellPid_);
-    UINT_PTR out = 0;
-    const bool clearRegistration = TryAppBarMessage(ABM_REMOVE, abd, out) || shellGoneOrReplaced || inputDetached_;
-    appBarReserved_ = 0;
-    appBarMonitor_ = nullptr;
-    appBarRect_ = RECT{};
-    appBarWant_ = RECT{};
-    if (!clearRegistration) {
-        appBarRemovePending_ = true;
-        if (!inputDetached_ && input_)
-            SetTimer(input_, kAppBarRemoveTimer, kGuardMs, nullptr);
-        return;
-    }
-    appBar_ = false;
-    appBarNeedsReRegister_ = false;
-    appBarRemovePending_ = false;
-    appBarShellTray_ = nullptr;
-    appBarShellPid_ = 0;
-    if (input_)
-        KillTimer(input_, kAppBarRemoveTimer);
-    Log(L"bar: screen strip given back");
-}
-
-bool Bar::EnsureAppBarRegistered(HWND currentTray, DWORD currentPid, bool sameConfirmedShell, bool reRegister)
-{
-    if (sameConfirmedShell && !reRegister && !appBarNeedsReRegister_)
-        return true;
-    APPBARDATA abd{sizeof(abd)};
-    abd.hWnd = input_;
-    UINT_PTR out = 0;
-    auto tryNewAppBar = [&] {
-        abd.uCallbackMessage = AppBarNotice();
-        out = 0;
-        return TryAppBarMessage(ABM_NEW, abd, out);
-    };
-    if (!tryNewAppBar()) {
-        appBarNeedsReRegister_ = true;
-        return false;
-    }
-    if (out == 0 && !sameConfirmedShell && currentTray != nullptr) {
-        UINT_PTR removeOut = 0;
-        TryAppBarMessage(ABM_REMOVE, abd, removeOut);
-        if (!tryNewAppBar()) {
-            appBarNeedsReRegister_ = true;
-            return false;
-        }
-    }
-    if (out != 0) {
-        appBar_ = true;
-        appBarNeedsReRegister_ = false;
-        appBarShellTray_ = currentTray;
-        appBarShellPid_ = currentPid;
-        appBarRect_ = RECT{};
-        appBarWant_ = RECT{};
-        return true;
-    }
-    if (sameConfirmedShell) {
-        appBarNeedsReRegister_ = false;
-        return true;
-    }
-    appBar_ = false;
-    appBarShellTray_ = nullptr;
-    appBarShellPid_ = 0;
-    appBarNeedsReRegister_ = true;
-    return false;
-}
-
 // The bar's strip of the screen while it is always shown (`reserve` px on `edge_` of
 // `monitor`); 0 gives it back. Windows keeps the work area: maximized windows end before the bar.
 void Bar::UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve, bool reRegister)
 {
-    HWND currentTray = ShellTaskbar();
-    DWORD currentPid = 0;
-    if (currentTray)
-        GetWindowThreadProcessId(currentTray, &currentPid);
     if (reserve <= 0 || !monitor) {
-        ReleaseAppBar(currentTray, currentPid);
+        if (appBar_.Release(input_, inputDetached_ ? 0 : kAppBarRemoveTimer, kGuardMs, inputDetached_))
+            Log(L"bar: screen strip given back");
         return;
     }
-    appBarRemovePending_ = false;
-    if (input_)
-        KillTimer(input_, kAppBarRemoveTimer);
-    const bool sameConfirmedShell =
-        appBar_ && appBarShellTray_ != nullptr && currentTray == appBarShellTray_ && currentPid != 0 && currentPid == appBarShellPid_;
-    if (!EnsureAppBarRegistered(currentTray, currentPid, sameConfirmedShell, reRegister))
-        return;
-    const EdgeFrame frame{edge_, bounds};
-    const RECT want = frame.ToArea(RECT{0, LONG(frame.Across()) - reserve, LONG(frame.Along()), LONG(frame.Across())});
-    if (sameConfirmedShell && !reRegister && appBarMonitor_ == monitor && appBarEdge_ == edge_ && EqualRect(&appBarWant_, &want))
-        return;
-    APPBARDATA abd{sizeof(abd)};
-    abd.hWnd = input_;
-    constexpr UINT kAppBarEdge[] = {ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT}; // in BarEdge's order
-    abd.uEdge = kAppBarEdge[int(edge_)];
-    abd.rc = want;
-    UINT_PTR queryOut = 0, setOut = 0;
-    if (!TryAppBarMessage(ABM_QUERYPOS, abd, queryOut)) { // inside another app bar (the system taskbar, if shown) on the same edge
-        appBarNeedsReRegister_ = true;
-        return;
-    }
-    RECT rc = frame.FromArea(abd.rc);
-    rc.top = rc.bottom - reserve;
-    abd.rc = frame.ToArea(rc);
-    if (!TryAppBarMessage(ABM_SETPOS, abd, setOut)) {
-        appBarNeedsReRegister_ = true;
-        return;
-    }
-    const RECT granted = frame.FromArea(abd.rc);
-    const bool exact = EqualRect(&abd.rc, &want) != FALSE;
-    const bool changed = appBarMonitor_ != monitor || appBarEdge_ != edge_ || !EqualRect(&appBarRect_, &abd.rc);
-    appBarRect_ = abd.rc;
-    // Leave appBarWant_ empty when clipped so the next relayout reclaims the full edge once Explorer releases it.
-    appBarWant_ = exact ? want : RECT{};
-    appBarReserved_ = int(std::max(0L, granted.bottom - granted.top));
-    appBarMonitor_ = monitor;
-    appBarEdge_ = edge_;
-    if (changed) {
-        if (!exact) {
+    const AppBarReserveResult res = appBar_.Reserve(input_, AppBarNotice(), kAppBarRemoveTimer, monitor, edge_, bounds, reserve, reRegister);
+    if (res.ok && res.changed) {
+        const RECT granted = appBar_.Rect();
+        if (!res.exact) {
             MONITORINFO mi{sizeof(mi)};
             GetMonitorInfoW(monitor, &mi);
-            Log(L"bar: appbar granted (%ld,%ld,%ld,%ld) != want (%ld,%ld,%ld,%ld), monitor (%ld,%ld,%ld,%ld), work (%ld,%ld,%ld,%ld)", abd.rc.left, abd.rc.top,
-                abd.rc.right, abd.rc.bottom, want.left, want.top, want.right, want.bottom, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right,
-                mi.rcMonitor.bottom, mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
+            Log(L"bar: appbar granted (%ld,%ld,%ld,%ld) != want (%ld,%ld,%ld,%ld), monitor (%ld,%ld,%ld,%ld), work (%ld,%ld,%ld,%ld)", granted.left,
+                granted.top, granted.right, granted.bottom, res.want.left, res.want.top, res.want.right, res.want.bottom, mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right, mi.rcMonitor.bottom, mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
         }
-        Log(L"bar: keeps %d px of the screen's %s edge (always shown)", appBarReserved_, settings_.barEdge.c_str());
+        Log(L"bar: keeps %d px of the screen's %s edge (always shown)", appBar_.Reserved(), settings_.barEdge.c_str());
     }
 }
 
@@ -1122,8 +1008,6 @@ void Bar::WatchRender()
     if (g_renderDumpInFlight.exchange(true, std::memory_order_acq_rel))
         return;
     renderHangReported_ = true;
-    if (renderDumpThread_.joinable())
-        renderDumpThread_.join();
     const DWORD tid = GetThreadId(render_.native_handle());
     const ULONGLONG stalledMs = now - beat;
     SYSTEMTIME t{};
@@ -1136,15 +1020,27 @@ void Bar::WatchRender()
         name.replace(name.size() - 4, 4, suffix);
     else
         name += suffix;
-    std::wstring logDir = DataDirectory() + L"\\logs";
-    renderDumpThread_ = std::thread([tid, logDir = std::move(logDir), name = std::move(name), stalledMs] {
-        const CrashDumpResult dump = WriteCrashDump(logDir.c_str(), name.c_str(), tid, nullptr);
+    struct RenderDumpJob {
+        DWORD tid = 0;
+        std::wstring logDir;
+        std::wstring name;
+        ULONGLONG stalledMs = 0;
+    };
+    auto job = std::make_unique<RenderDumpJob>(RenderDumpJob{tid, DataDirectory() + L"\\logs", std::move(name), stalledMs});
+    auto cb = [](PTP_CALLBACK_INSTANCE, PVOID ctx) {
+        std::unique_ptr<RenderDumpJob> j(static_cast<RenderDumpJob*>(ctx));
+        const CrashDumpResult dump = WriteCrashDump(j->logDir.c_str(), j->name.c_str(), j->tid, nullptr);
         g_renderDumpInFlight.store(false, std::memory_order_release);
         if (dump.wroteDump)
-            Log(L"render: no pass for %llu ms, the thread is stuck; its stack is in %s", stalledMs, name.c_str());
+            Log(L"render: no pass for %llu ms, the thread is stuck; its stack is in %s", j->stalledMs, j->name.c_str());
         else
-            Log(L"render: no pass for %llu ms, the thread is stuck; no dump (%lu)", stalledMs, dump.error);
-    });
+            Log(L"render: no pass for %llu ms, the thread is stuck; no dump (%lu)", j->stalledMs, dump.error);
+    };
+    if (TrySubmitThreadpoolCallback(cb, job.get(), nullptr)) {
+        [[maybe_unused]] RenderDumpJob* raw = job.release();
+    } else {
+        g_renderDumpInFlight.store(false, std::memory_order_release);
+    }
 }
 
 } // namespace atrium

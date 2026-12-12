@@ -6,6 +6,7 @@
 #include <oleidl.h>
 
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace atrium {
@@ -44,6 +45,12 @@ struct DesktopWidgets::Widget {
     double shelfEdgeMs = 0;
     ULONGLONG photoAt = 0;       // when the photo was last changed
     unsigned photoGen = 0;       // the photo being read
+    struct ShadowCache {
+        winrt::com_ptr<ID2D1Device> device;
+        winrt::com_ptr<ID2D1CommandList> shadow;
+        float w = 0, h = 0, scale = 0;
+    } shadow;
+    std::unordered_set<std::wstring> shelfKeys;
 };
 
 namespace widget_detail {

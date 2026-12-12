@@ -8,7 +8,6 @@
 #include <gtest/gtest.h>
 #include <winioctl.h>
 
-#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -576,112 +575,6 @@ TEST(VolumeManagerTest, HandlesLateMountQueryRemoveHandleReleaseFailedEjectAndSe
         handleWatch.Stop();
     }
     CloseHandle(stopEv);
-}
-
-TEST(VolumeManagerTest, StaleReconcileSnapshotDoesNotReattachRemovedVolume)
-{
-    const TempDirGuard tmp(L"stale-reconcile");
-    const std::filesystem::path volADir = tmp.dir / L"volA";
-    const std::filesystem::path volBDir = tmp.dir / L"volB";
-    WriteTextFile(volADir / L"alpha_fixed.txt", "fixed");
-    WriteTextFile(volBDir / L"usb_stale.txt", "usb");
-
-    struct EventGuard {
-        HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        EventGuard() = default;
-        EventGuard(const EventGuard&) = delete;
-        EventGuard& operator=(const EventGuard&) = delete;
-        EventGuard(EventGuard&&) = delete;
-        EventGuard& operator=(EventGuard&&) = delete;
-        ~EventGuard()
-        {
-            if (handle != nullptr)
-                CloseHandle(handle);
-        }
-    };
-    EventGuard enumEntered;
-    EventGuard releaseEnum;
-    ASSERT_NE(enumEntered.handle, nullptr);
-    ASSERT_NE(releaseEnum.handle, nullptr);
-
-    std::mutex enumMutex;
-    std::vector<VolumeInfo> mounted;
-    mounted.push_back(VolumeInfo{L'V', volADir.wstring(), L"exFAT", 0x1001u, false, true, false});
-    mounted.push_back(VolumeInfo{L'U', volBDir.wstring(), L"exFAT", 0x2002u, false, false, true});
-
-    std::atomic<bool> blockNextEnum{false};
-    std::atomic<int> postReleaseEnumCount{0};
-
-    VolumeManagerConfig cfg;
-    cfg.useCache = false;
-    cfg.allowCreateJournal = false;
-    cfg.backgroundIoPriority = false;
-    cfg.trimWorkingSetWhenReady = false;
-    cfg.enableDeviceNotifications = false;
-    cfg.volumeEnumerator = [&]() {
-        std::vector<VolumeInfo> snap;
-        {
-            std::lock_guard lock(enumMutex);
-            snap = mounted;
-        }
-        if (blockNextEnum.exchange(false, std::memory_order_acq_rel)) {
-            SetEvent(enumEntered.handle);
-            WaitForSingleObject(releaseEnum.handle, 5000);
-        } else if (WaitForSingleObject(releaseEnum.handle, 0) == WAIT_OBJECT_0) {
-            postReleaseEnumCount.fetch_add(1, std::memory_order_acq_rel);
-        }
-        return snap;
-    };
-
-    VolumeManager mgr(std::move(cfg));
-    mgr.Start();
-
-    QueryContext qctx;
-    qctx.enforcePrivacy = false;
-
-    auto waitUntil = [](const std::function<bool()>& pred, DWORD timeoutMs = 5000) {
-        const HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        const ULONGLONG deadline = GetTickCount64() + timeoutMs;
-        bool ok = false;
-        while (GetTickCount64() < deadline) {
-            if (pred()) {
-                ok = true;
-                break;
-            }
-            if (ev != nullptr)
-                WaitForSingleObject(ev, 10);
-        }
-        if (ev != nullptr)
-            CloseHandle(ev);
-        return ok;
-    };
-
-    ASSERT_TRUE(waitUntil([&] {
-        return mgr.GetStatus().volumes == 2u && mgr.Query(L"alpha_fixed", 10, qctx).items.size() == 1u && mgr.Query(L"usb_stale", 10, qctx).items.size() == 1u;
-    }));
-
-    // Pause ReconcileVolumes() mid-enumeration with a stale [V:, U:] snapshot, then remove U:.
-    blockNextEnum.store(true, std::memory_order_release);
-    mgr.NotifyVolumeArrival();
-    ASSERT_EQ(WaitForSingleObject(enumEntered.handle, 5000), WAIT_OBJECT_0);
-
-    {
-        std::lock_guard lock(enumMutex);
-        mounted.pop_back();
-    }
-    mgr.NotifyVolumeRemoved(L'U');
-    EXPECT_EQ(mgr.GetStatus().volumes, 1u);
-    EXPECT_TRUE(mgr.Query(L"usb_stale", 10, qctx).items.empty());
-
-    // Release the paused stale enumeration and ensure the subsequent fresh reconcile runs without re-attaching U:.
-    SetEvent(releaseEnum.handle);
-    ASSERT_TRUE(waitUntil([&] { return postReleaseEnumCount.load(std::memory_order_acquire) >= 1; }));
-
-    EXPECT_EQ(mgr.GetStatus().volumes, 1u);
-    EXPECT_TRUE(mgr.Query(L"usb_stale", 10, qctx).items.empty());
-    EXPECT_EQ(mgr.Query(L"alpha_fixed", 10, qctx).items.size(), 1u);
-
-    mgr.Stop();
 }
 
 } // namespace

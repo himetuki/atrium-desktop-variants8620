@@ -31,7 +31,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -122,7 +121,7 @@ ResolveRecordArtworkForPrivilege(bool allowAppIconResolve, DecodeFn&& decodePng,
 
 inline bool IconMatchesTrustedExe(const TrayIcon& icon, const std::wstring& lowerExe)
 {
-    return icon.trustedIdentity && !icon.exe.empty() && FoldCase(icon.exe) == lowerExe;
+    return icon.trustedIdentity && !icon.exe.empty() && (FoldCase(icon.exe) == lowerExe || FinalPathFolded(icon.exe) == FinalPathFolded(lowerExe));
 }
 
 inline const TrayIcon* SelectOpenExistingIcon(const std::vector<TrayIcon>& current, const std::wstring& lowerExe, DWORD preferredPid, bool allowOtherPid = true)
@@ -459,10 +458,6 @@ private:
     // Ink for a hosted one-shade glyph, by picture version.
     mutable std::map<uint64_t, std::pair<std::shared_ptr<const IconImage>, bool>> hostInk_;
     mutable std::map<std::wstring, std::pair<std::wstring, std::wstring>> hostNames_; // FileDescription and ProductName, for icons without a tooltip
-    std::map<std::wstring, uint64_t> hostNameTouch_;
-    uint64_t hostNameGen_ = 0;
-    std::unordered_set<std::wstring> hostNamesAttempted_;
-    std::deque<std::wstring> hostNamesAttemptedOrder_;
     // Windows' order of the icons by "guid:{...}", "uid:<exe>|<uid>" and "exe:<exe>" (the first of the program).
     std::map<std::wstring, size_t> windowsOrder_;
     tray::ShellSession lastReconcileSession_; // worker: what the last "reconcile" line said

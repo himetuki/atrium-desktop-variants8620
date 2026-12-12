@@ -77,6 +77,36 @@ TEST(ShellTaskbarTest, GamePredicates)
     EXPECT_FALSE(atrium::IsGamePidCacheValid(1000, 3000, 1, 2)) << "shell_taskbar IsGamePidCacheValid check failed";
 }
 
+TEST(ShellTaskbarTest, FirstExplorerWindowFocus)
+{
+    const HWND browser = reinterpret_cast<HWND>(uintptr_t{1});
+    const HWND folder = reinterpret_cast<HWND>(uintptr_t{2});
+    const HWND editor = reinterpret_cast<HWND>(uintptr_t{3});
+    atrium::ExplorerLaunchFocus request{browser, 2000};
+    EXPECT_FALSE(request.Take(browser, nullptr, 50));
+    EXPECT_TRUE(request.Take(browser, folder, 300));
+    EXPECT_FALSE(request.Take(browser, folder, 350));
+
+    request = {browser, 2000};
+    EXPECT_FALSE(request.Take(folder, folder, 300));
+    EXPECT_FALSE(request.Take(browser, folder, 350));
+    request = {browser, 2000};
+    EXPECT_FALSE(request.Take(editor, nullptr, 200));
+    EXPECT_FALSE(request.Take(browser, folder, 300));
+    request = {browser, 2000};
+    EXPECT_FALSE(request.Take(browser, folder, 2100));
+}
+
+TEST(ShellTaskbarTest, ExplorerPinWithFolderArgumentsKeepsItsLaunchBehavior)
+{
+    atrium::PinnedApp pin{L"File Explorer", L"C:\\Windows\\explorer.exe", {}, L"Microsoft.Windows.Explorer"};
+    EXPECT_TRUE(atrium::detail::ResolveTaskPin(pin).plainExplorer);
+    pin.args = L"C:\\Users";
+    EXPECT_FALSE(atrium::detail::ResolveTaskPin(pin).plainExplorer);
+    pin = {L"Other", L"C:\\Other.exe", {}, L"Other.App"};
+    EXPECT_FALSE(atrium::detail::ResolveTaskPin(pin).plainExplorer);
+}
+
 TEST(ShellTaskbarTest, PendingRestoresAndHiddenWindows)
 {
     const HWND a = reinterpret_cast<HWND>(uintptr_t{0x101});
@@ -470,18 +500,6 @@ TEST(ShellTaskbarTest, EnforceSettleAndTrayPidChurnBackoff)
 
     enforce.RecordAutoHideObserved(true, 40000);
     EXPECT_EQ(enforce.failures, 0) << "stable auto-hide observation past reapply window resets failures";
-
-    atrium::TrayHostYieldPolicy yield;
-    EXPECT_FALSE(yield.OnShellPid(100, false, false, 1000));
-    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
-    EXPECT_FALSE(yield.OnShellPid(101, false, false, 5000)) << "single Explorer restart does not arm crash-loop cooldown";
-    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
-    EXPECT_FALSE(yield.OnShellPid(102, false, false, 9000)) << "repeated rapid PID churn arms RapidLoss cooldown";
-    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::RapidLoss);
-    bool newlyYielded = false;
-    EXPECT_FALSE(yield.OnExplorerFirst(10000, newlyYielded)) << "yields while Explorer crash-loop cooldown is active";
-    EXPECT_TRUE(yield.OnShellPid(103, false, false, 45000)) << "resumes cleanly once PID stayed stable >= 30 s";
-    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
 }
 
 TEST(ShellTaskbarTest, TaskReidentifyPolicyBoundedBackoff)

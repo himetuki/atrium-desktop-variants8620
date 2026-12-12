@@ -15,7 +15,6 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace atrium {
@@ -48,21 +47,19 @@ WindowPicture BuildWindowPictureFromBgra(const uint8_t* src, int sw, int sh, int
 struct WindowSnapshotKey {
     HWND window = nullptr;
     DWORD pid = 0;
-    FILETIME creationTime{};
     uint64_t generation = 0;
 };
 
-// Queries the owning process PID and creation time for `window` to guard against recycled HWND reuse.
+// Queries the owning process PID for `window` to guard against recycled HWND reuse.
 bool QueryWindowSnapshotKey(HWND window, uint64_t generation, WindowSnapshotKey& out);
 
 // Verifies a snapshot's request-time HWND identity still matches the live window before caching.
 inline bool SnapshotMatchesLiveIdentity(const WindowSnapshotKey& captured, const WindowSnapshotKey& live)
 {
-    return captured.pid != 0 && live.pid != 0 && captured.pid == live.pid && CompareFileTime(&captured.creationTime, &live.creationTime) == 0 &&
-           (!captured.window || !live.window || captured.window == live.window);
+    return captured.pid != 0 && live.pid != 0 && captured.pid == live.pid && (!captured.window || !live.window || captured.window == live.window);
 }
 
-// Bounded-byte LRU cache of large window snapshots keyed by HWND, PID, and process creation time.
+// Bounded-byte LRU cache of large window snapshots keyed by HWND and PID.
 class WindowPictureCache {
 public:
     static constexpr size_t kDefaultMaxBytes = 64ULL * 1024ULL * 1024ULL;
@@ -78,8 +75,8 @@ public:
     explicit WindowPictureCache(size_t maxBytes = kDefaultMaxBytes);
 
     bool Put(const WindowSnapshotKey& key, const RECT& frame, std::shared_ptr<const WindowPicture> picture);
-    const Entry* Find(HWND window, DWORD pid, FILETIME creationTime, uint64_t minGeneration = 0);
-    bool Touch(HWND window, DWORD pid, FILETIME creationTime);
+    const Entry* Find(HWND window, DWORD pid, uint64_t minGeneration = 0);
+    bool Touch(HWND window, DWORD pid);
     bool Erase(HWND window);
     void Clear();
 
@@ -136,15 +133,12 @@ private:
         std::shared_ptr<const WindowPicture> large;
         int largeMax = 0;
     };
-    void ErasePendingIfInactive(HWND window);
-    void EvictBackIfFull();
     void Worker();
 
     std::mutex lock_;
     std::condition_variable cv_;
     std::deque<Job> queue_;
     std::deque<ShrinkJob> shrinkQueue_;
-    std::unordered_set<HWND> pending_; // queued or in-flight capture jobs: at most one entry per window
     HWND inFlightWindow_ = nullptr;
     std::vector<Result> done_;
     HWND notify_ = nullptr;

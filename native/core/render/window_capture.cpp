@@ -119,10 +119,6 @@ WindowFrameCapturer::~WindowFrameCapturer() { ResetDevice(); }
 
 void WindowFrameCapturer::ResetDevice()
 {
-    staging_.Reset();
-    stagingW_ = 0;
-    stagingH_ = 0;
-    stagingFormat_ = DXGI_FORMAT_UNKNOWN;
     wgdDevice_.Reset();
     d3dContext_.Reset();
     d3dDevice_.Reset();
@@ -170,28 +166,6 @@ bool WindowFrameCapturer::EnsureDevice(HRESULT* hrOut)
     return true;
 }
 
-bool WindowFrameCapturer::EnsureStaging(int width, int height, DXGI_FORMAT format, HRESULT* hrOut)
-{
-    if (staging_ && stagingW_ == width && stagingH_ == height && stagingFormat_ == format)
-        return true;
-    staging_.Reset();
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = static_cast<UINT>(width);
-    desc.Height = static_cast<UINT>(height);
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = format;
-    desc.SampleDesc = {1, 0};
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (!CheckDeviceHr(d3dDevice_->CreateTexture2D(&desc, nullptr, &staging_), hrOut) || !staging_)
-        return false;
-    stagingW_ = width;
-    stagingH_ = height;
-    stagingFormat_ = format;
-    return true;
-}
-
 bool WindowFrameCapturer::ReadFrame(wgc::IDirect3D11CaptureFrame* frame, HWND window, CapturedWindowFrame& out, HRESULT* hrOut)
 {
     struct FrameCloser {
@@ -222,17 +196,28 @@ bool WindowFrameCapturer::ReadFrame(wgc::IDirect3D11CaptureFrame* frame, HWND wi
     int cropX = 0, cropY = 0, cropW = 0, cropH = 0;
     if (!ComputeWindowCrop(window, maxW, maxH, cropX, cropY, cropW, cropH))
         return SetHr(E_FAIL, hrOut);
-    if (!EnsureStaging(cropW, cropH, srcDesc.Format, hrOut))
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(cropW);
+    desc.Height = static_cast<UINT>(cropH);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = srcDesc.Format;
+    desc.SampleDesc = {1, 0};
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (!CheckDeviceHr(d3dDevice_->CreateTexture2D(&desc, nullptr, &staging), hrOut) || !staging)
         return false;
 
     const D3D11_BOX box{UINT(cropX), UINT(cropY), 0, UINT(cropX + cropW), UINT(cropY + cropH), 1};
-    d3dContext_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, srcTex.Get(), 0, &box);
+    d3dContext_->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, srcTex.Get(), 0, &box);
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (!CheckDeviceHr(d3dContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped), hrOut))
+    if (!CheckDeviceHr(d3dContext_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), hrOut))
         return false;
     const size_t rowBytes = static_cast<size_t>(cropW) * 4;
     if (mapped.RowPitch < rowBytes) {
-        d3dContext_->Unmap(staging_.Get(), 0);
+        d3dContext_->Unmap(staging.Get(), 0);
         return SetHr(E_UNEXPECTED, hrOut);
     }
     out.width = cropW;
@@ -241,7 +226,7 @@ bool WindowFrameCapturer::ReadFrame(wgc::IDirect3D11CaptureFrame* frame, HWND wi
     const auto* srcBytes = static_cast<const uint8_t*>(mapped.pData);
     for (int y = 0; y < cropH; ++y)
         std::memcpy(out.bgra.data() + static_cast<size_t>(y) * rowBytes, srcBytes + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
-    d3dContext_->Unmap(staging_.Get(), 0);
+    d3dContext_->Unmap(staging.Get(), 0);
     return true;
 }
 
@@ -254,22 +239,6 @@ bool WindowFrameCapturer::Capture(HWND window, HANDLE stopEvent, DWORD timeoutMs
         return SetHr(E_INVALIDARG, hrOut);
     if (!EnsureDevice(hrOut))
         return false;
-    struct StagingReset {
-        ComPtr<ID3D11Texture2D>& staging;
-        int& w;
-        int& h;
-        DXGI_FORMAT& fmt;
-        StagingReset(ComPtr<ID3D11Texture2D>& s, int& sw, int& sh, DXGI_FORMAT& sf) : staging(s), w(sw), h(sh), fmt(sf) {}
-        StagingReset(const StagingReset&) = delete;
-        StagingReset& operator=(const StagingReset&) = delete;
-        ~StagingReset()
-        {
-            staging.Reset();
-            w = 0;
-            h = 0;
-            fmt = DXGI_FORMAT_UNKNOWN;
-        }
-    } releaseStagingWhenIdle{staging_, stagingW_, stagingH_, stagingFormat_};
 
     ComPtr<IGraphicsCaptureItemInterop> interop;
     HRESULT hr = RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), IID_PPV_ARGS(&interop));

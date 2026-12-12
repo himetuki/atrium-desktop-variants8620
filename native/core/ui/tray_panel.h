@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace atrium {
@@ -30,18 +31,6 @@ inline bool TrayFollowCancelled(DWORD inputTime, DWORD clickInput, DWORD synthet
     if (keyDown)
         return true;
     return std::abs(cursor.x - anchor.x) > doubleClickRect.cx / 2 || std::abs(cursor.y - anchor.y) > doubleClickRect.cy / 2;
-}
-
-enum class TraySettleAction { KeepOpen, Defer, Close };
-
-inline TraySettleAction DecideTraySettle(bool inPopupSession, bool isSelfForeground, bool isShellTrayForeground, bool hasRecentClick,
-                                         ULONGLONG elapsedSinceClickMs, ULONGLONG doubleClickMs)
-{
-    if (inPopupSession || isSelfForeground)
-        return TraySettleAction::KeepOpen;
-    if (isShellTrayForeground && hasRecentClick && elapsedSinceClickMs < doubleClickMs)
-        return TraySettleAction::Defer;
-    return TraySettleAction::Close;
 }
 
 class TrayPanel {
@@ -88,7 +77,7 @@ private:
     static void StopMenuFollow();
     static bool MatchesIconProcess(DWORD pid, const TrayIcon& icon);
     void Paint(Canvas& c);
-    void PaintIconCell(Canvas& c, size_t i, float plateR, int iconPx);
+    void PaintIconCell(Canvas& c, size_t i, float plateR, int iconPx, std::unordered_map<std::wstring, uint64_t>& frame);
     void PaintFooter(Canvas& c, float w, float footTop, float divider);
     bool Message(UINT m, WPARAM w, LPARAM l, LRESULT& result);
     bool OnTimerMessage(WPARAM w);
@@ -155,6 +144,7 @@ private:
     std::wstring menuExe_;
     int mouseWatcherToken_ = 0;
     std::map<std::wstring, motion::Follow> hoverAnim_;
+    std::unordered_map<std::wstring, uint64_t> bitmaps_; // uploaded surface bitmap keys -> imageVersion
     double openedMs_ = 0;
     std::wstring rippleId_;
     float rippleX_ = 0, rippleY_ = 0;

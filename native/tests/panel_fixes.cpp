@@ -106,24 +106,12 @@ TEST(PanelFixesTest, BackupKeepInterval)
     EXPECT_EQ(BackupKeepIntervalMs(true, 1000.0), 0.0) << "recent screen panel movement keeps every frame up to 1000 ms";
 }
 
-TEST(PanelFixesTest, PanelInkDeferralAndGlassReady)
+TEST(PanelFixesTest, PanelInkDeferral)
 {
     EXPECT_FALSE(ShouldDeferPanelInk(true, -1, 100.0, 90.0)) << "initial panel ink (postedInk == -1) is never deferred";
     EXPECT_TRUE(ShouldDeferPanelInk(true, 0, 200.0, 100.0)) << "subsequent panel ink defers while backdrop animates within 250 ms";
     EXPECT_FALSE(ShouldDeferPanelInk(true, 0, 350.0, 100.0)) << "deferred panel ink flushes at >= 250 ms";
     EXPECT_FALSE(ShouldDeferPanelInk(false, 1, 200.0, 100.0)) << "panel ink does not defer when !inkOwed";
-
-    EXPECT_TRUE(AcceptGlassReadyMessage(false, true, false, 2, 2)) << "matching glassShown WM_GLASS_READY is accepted when visible";
-    EXPECT_FALSE(AcceptGlassReadyMessage(false, true, false, 1, 2)) << "stale glassShown WM_GLASS_READY is rejected after reopen";
-    EXPECT_FALSE(AcceptGlassReadyMessage(false, true, false, 0, 2)) << "zero-generation WM_GLASS_READY is rejected";
-    EXPECT_TRUE(AcceptGlassReadyMessage(false, false, true, 2, 2)) << "matching WM_GLASS_READY is accepted while hiding";
-    EXPECT_FALSE(AcceptGlassReadyMessage(false, false, false, 2, 2)) << "WM_GLASS_READY is rejected when completely hidden";
-    EXPECT_FALSE(AcceptGlassReadyMessage(true, true, false, 2, 2)) << "duplicate WM_GLASS_READY is ignored when already ready";
-
-    EXPECT_TRUE(ShouldUsePlainPanel(false, true, 100.0, 100.0, 300.0)) << "missing GlassHost uses plain panel";
-    EXPECT_FALSE(ShouldUsePlainPanel(true, true, 2000.0, 100.0, 300.0)) << "ready glass never falls back to plain panel";
-    EXPECT_FALSE(ShouldUsePlainPanel(true, false, 1100.0, 1000.0, 300.0)) << "reopened Surface with fresh shownMs does not show plain panel";
-    EXPECT_TRUE(ShouldUsePlainPanel(true, false, 1350.0, 1000.0, 300.0)) << "unready glass past wait ceiling falls back to plain panel";
 }
 
 TEST(PanelFixesTest, OffscreenRestorePlan)

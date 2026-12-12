@@ -602,7 +602,7 @@ TEST(DesktopAgentPipeTest, AckStateAcrossReconnectAndCoalescedToggle)
         if (cmdCli.get() != INVALID_HANDLE_VALUE && cmdCli) {
             std::string rawReply;
             AgentCommandReply reply;
-            const AgentCommandMessage enableCmd{AgentCommandType::SetTrayHosting, 0, true};
+            const AgentCommandMessage enableCmd{AgentCommandType::SetTrayHosting, true};
             EXPECT_TRUE(SendPipeRequestOverlapped(cmdCli.get(), SerializeAgentCommand(enableCmd), rawReply, 3000) &&
                         ValidateAndParseAgentCommandReply(rawReply, reply) && reply.ok)
                 << "SetTrayHosting(true) #1 succeeded";

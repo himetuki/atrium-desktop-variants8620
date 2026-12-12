@@ -183,20 +183,35 @@ inline GenieRowSlices ComputeGenieRows(const GenieMeshInput& in, float t, int ro
     return s;
 }
 
-inline void PopulateGenieGrid(const GenieMeshInput& in, const GenieRowSlices& s, int cols, int rows, GenieMeshOutput& out)
+} // namespace detail
+
+inline bool FillGenieVertices(const GenieMeshInput& in, std::vector<GenieVertex>& vertices)
 {
+    vertices.clear();
+    const int64_t surfW = static_cast<int64_t>(in.surfaceBounds.right) - in.surfaceBounds.left;
+    const int64_t surfH = static_cast<int64_t>(in.surfaceBounds.bottom) - in.surfaceBounds.top;
+    if (!std::isfinite(in.t) || in.texWidth <= 0 || in.texHeight <= 0 || in.picWidth <= 0 || in.picHeight <= 0 || in.padPx < 0 || surfW <= 0 || surfH <= 0 ||
+        in.fromRect.right <= in.fromRect.left || in.fromRect.bottom <= in.fromRect.top)
+        return false;
+
+    const float t = std::clamp(in.t, 0.0f, 1.0f);
+    const int cols = std::clamp(in.cols, 1, 128);
+    const int rows = std::clamp(in.rows, 1, 256);
+    const detail::GenieRowSlices s = detail::ComputeGenieRows(in, t, rows);
+    if (!s.valid)
+        return false;
+
     const float uMin = std::clamp(static_cast<float>(in.padPx) / static_cast<float>(in.texWidth), 0.0f, 1.0f);
     const float uMax = std::clamp(static_cast<float>(in.padPx + in.picWidth) / static_cast<float>(in.texWidth), uMin, 1.0f);
     const float vMin = std::clamp(static_cast<float>(in.padPx) / static_cast<float>(in.texHeight), 0.0f, 1.0f);
     const float vMax = std::clamp(static_cast<float>(in.padPx + in.picHeight) / static_cast<float>(in.texHeight), vMin, 1.0f);
-
     const float surfLeft = static_cast<float>(in.surfaceBounds.left);
     const float surfTop = static_cast<float>(in.surfaceBounds.top);
-    const float invSurfW = 1.0f / static_cast<float>(in.surfaceBounds.right - in.surfaceBounds.left);
-    const float invSurfH = 1.0f / static_cast<float>(in.surfaceBounds.bottom - in.surfaceBounds.top);
+    const float invSurfW = 1.0f / static_cast<float>(surfW);
+    const float invSurfH = 1.0f / static_cast<float>(surfH);
 
     const size_t stride = static_cast<size_t>(cols) + 1;
-    out.vertices.reserve((static_cast<size_t>(rows) + 1) * stride);
+    vertices.reserve((static_cast<size_t>(rows) + 1) * stride);
     for (int r = 0; r <= rows; ++r) {
         const float v = static_cast<float>(r) / static_cast<float>(rows);
         const float a = s.a[static_cast<size_t>(r)];
@@ -218,10 +233,25 @@ inline void PopulateGenieGrid(const GenieMeshInput& in, const GenieRowSlices& s,
             vtx.edgeU = edgeU;
             vtx.edgeV = edgeV;
             vtx.clipSignedPx = clipSignedPx;
-            out.vertices.push_back(vtx);
+            vertices.push_back(vtx);
         }
     }
+    return true;
+}
 
+inline GenieMeshOutput BuildGenieMesh(const GenieMeshInput& in)
+{
+    GenieMeshOutput out;
+    if (!FillGenieVertices(in, out.vertices)) {
+        out.degenerate = true;
+        return out;
+    }
+    const float t = std::clamp(in.t, 0.0f, 1.0f);
+    const int cols = std::clamp(in.cols, 1, 128);
+    const int rows = std::clamp(in.rows, 1, 256);
+    out.opacity = 1.0f - GenieSmoothStep(0.86f, 1.0f, t);
+
+    const size_t stride = static_cast<size_t>(cols) + 1;
     out.indices.reserve(static_cast<size_t>(rows) * static_cast<size_t>(cols) * 6);
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
@@ -237,32 +267,6 @@ inline void PopulateGenieGrid(const GenieMeshInput& in, const GenieRowSlices& s,
             out.indices.push_back(i01);
         }
     }
-}
-
-} // namespace detail
-
-inline GenieMeshOutput BuildGenieMesh(const GenieMeshInput& in)
-{
-    GenieMeshOutput out;
-    const int64_t surfW = static_cast<int64_t>(in.surfaceBounds.right) - in.surfaceBounds.left;
-    const int64_t surfH = static_cast<int64_t>(in.surfaceBounds.bottom) - in.surfaceBounds.top;
-    if (!std::isfinite(in.t) || in.texWidth <= 0 || in.texHeight <= 0 || in.picWidth <= 0 || in.picHeight <= 0 || in.padPx < 0 || surfW <= 0 || surfH <= 0 ||
-        in.fromRect.right <= in.fromRect.left || in.fromRect.bottom <= in.fromRect.top) {
-        out.degenerate = true;
-        return out;
-    }
-
-    const float t = std::clamp(in.t, 0.0f, 1.0f);
-    const int cols = std::clamp(in.cols, 1, 128);
-    const int rows = std::clamp(in.rows, 1, 256);
-    out.opacity = 1.0f - GenieSmoothStep(0.86f, 1.0f, t);
-
-    const detail::GenieRowSlices slices = detail::ComputeGenieRows(in, t, rows);
-    if (!slices.valid) {
-        out.degenerate = true;
-        return out;
-    }
-    detail::PopulateGenieGrid(in, slices, cols, rows, out);
     return out;
 }
 

@@ -13,7 +13,6 @@
 #include <span>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace atrium {
@@ -27,12 +26,6 @@ struct StageDisplayTarget {
 struct StageSavedWindow {
     uintptr_t hwnd = 0;
     std::wstring key;
-    uint32_t pid = 0;
-};
-
-struct StageLiveWindow {
-    std::wstring key;
-    uint32_t pid = 0;
 };
 
 struct StageDisplaySavedState {
@@ -241,133 +234,6 @@ inline std::wstring SerializeStageHostStateJson(const std::unordered_map<std::ws
     root.SetNamedValue(L"version", json::JsonValue::CreateNumberValue(2));
     root.SetNamedValue(L"displays", displaysObj);
     return std::wstring(root.Stringify());
-}
-
-struct StageResumePlan {
-    std::vector<StageSavedWindow> toPark;
-    std::vector<std::vector<std::wstring>> recent;
-    std::vector<std::wstring> stage;
-};
-
-inline bool MatchesLiveSavedWindow(const std::unordered_map<uintptr_t, StageLiveWindow>& liveValidByHwnd, const StageSavedWindow& w)
-{
-    const auto it = liveValidByHwnd.find(w.hwnd);
-    if (it == liveValidByHwnd.end() || it->second.key != w.key)
-        return false;
-    return w.pid == 0 || it->second.pid == w.pid;
-}
-
-inline std::vector<std::wstring>
-ResolveResumedStageKeys(const StageDisplaySavedState& saved, const std::vector<StageSavedWindow>& savedStage, const std::vector<StageSavedWindow>& validParked,
-                        const std::unordered_set<std::wstring>& currentDesktopParkedKeys, const std::unordered_map<uintptr_t, StageLiveWindow>& liveValidByHwnd,
-                        const std::unordered_set<uintptr_t>& otherDesktopHwnds, uintptr_t foregroundHwnd, std::unordered_set<std::wstring>& promotedKeys)
-{
-    std::vector<std::wstring> stage;
-    std::wstring fgKey;
-    for (const StageSavedWindow& w : validParked) {
-        if (w.hwnd == foregroundHwnd && !otherDesktopHwnds.contains(w.hwnd)) {
-            fgKey = w.key;
-            break;
-        }
-    }
-    if (!fgKey.empty()) {
-        for (const std::vector<std::wstring>& set : saved.sets) {
-            if (std::ranges::find(set, fgKey) == set.end())
-                continue;
-            for (const std::wstring& k : set)
-                if (currentDesktopParkedKeys.contains(k) && promotedKeys.insert(k).second)
-                    stage.push_back(k);
-            break;
-        }
-        if (stage.empty() && promotedKeys.insert(fgKey).second)
-            stage.push_back(fgKey);
-        return stage;
-    }
-    std::unordered_set<std::wstring> seenStage;
-    for (const StageSavedWindow& w : savedStage) {
-        if (!otherDesktopHwnds.contains(w.hwnd) && MatchesLiveSavedWindow(liveValidByHwnd, w) && seenStage.insert(w.key).second)
-            stage.push_back(w.key);
-    }
-    return stage;
-}
-
-inline std::vector<std::wstring> CollectOutgoingStageToPark(const std::vector<StageSavedWindow>& savedStage,
-                                                            const std::unordered_map<uintptr_t, StageLiveWindow>& liveValidByHwnd,
-                                                            const std::unordered_set<uintptr_t>& seenHwnds,
-                                                            const std::unordered_set<std::wstring>& activeStageKeys, std::vector<StageSavedWindow>& toPark)
-{
-    std::vector<std::wstring> outgoingGroup;
-    std::unordered_set<std::wstring> seenKeys;
-    for (const StageSavedWindow& w : savedStage) {
-        if (!MatchesLiveSavedWindow(liveValidByHwnd, w) || seenHwnds.contains(w.hwnd) || activeStageKeys.contains(w.key))
-            continue;
-        toPark.push_back(w);
-        if (seenKeys.insert(w.key).second)
-            outgoingGroup.push_back(w.key);
-    }
-    return outgoingGroup;
-}
-
-inline std::vector<std::vector<std::wstring>> BuildResumedRecentGroups(const StageDisplaySavedState& saved, const std::vector<StageSavedWindow>& toPark,
-                                                                       const std::unordered_set<std::wstring>& parkedKeys,
-                                                                       std::vector<std::wstring> outgoingGroup)
-{
-    std::vector<std::vector<std::wstring>> recent;
-    std::unordered_set<std::wstring> grouped;
-    if (!outgoingGroup.empty()) {
-        for (const std::wstring& k : outgoingGroup)
-            grouped.insert(k);
-        recent.push_back(std::move(outgoingGroup));
-    }
-    for (const std::vector<std::wstring>& set : saved.sets) {
-        std::vector<std::wstring> filtered;
-        for (const std::wstring& k : set)
-            if (parkedKeys.contains(k) && grouped.insert(k).second)
-                filtered.push_back(k);
-        if (!filtered.empty())
-            recent.push_back(std::move(filtered));
-    }
-    for (const StageSavedWindow& w : toPark) {
-        if (grouped.insert(w.key).second)
-            recent.push_back({w.key});
-    }
-    return recent;
-}
-
-inline StageResumePlan PlanStageResume(const StageDisplaySavedState& saved, const std::vector<StageSavedWindow>& savedStage,
-                                       const std::unordered_map<uintptr_t, StageLiveWindow>& liveValidByHwnd, uintptr_t foregroundHwnd,
-                                       const std::unordered_set<uintptr_t>& otherDesktopHwnds = {})
-{
-    StageResumePlan plan;
-    std::vector<StageSavedWindow> validParked;
-    validParked.reserve(saved.parked.size());
-    std::unordered_set<std::wstring> currentDesktopParkedKeys;
-    std::unordered_set<uintptr_t> seenHwnds;
-    for (const StageSavedWindow& w : saved.parked) {
-        if (!MatchesLiveSavedWindow(liveValidByHwnd, w) || !seenHwnds.insert(w.hwnd).second)
-            continue;
-        validParked.push_back(w);
-        if (!otherDesktopHwnds.contains(w.hwnd))
-            currentDesktopParkedKeys.insert(w.key);
-    }
-
-    std::unordered_set<std::wstring> promotedKeys;
-    plan.stage =
-        ResolveResumedStageKeys(saved, savedStage, validParked, currentDesktopParkedKeys, liveValidByHwnd, otherDesktopHwnds, foregroundHwnd, promotedKeys);
-
-    std::unordered_set<std::wstring> parkedKeys;
-    for (const StageSavedWindow& w : validParked) {
-        if (promotedKeys.contains(w.key))
-            continue;
-        plan.toPark.push_back(w);
-        parkedKeys.insert(w.key);
-    }
-    const std::unordered_set<std::wstring> activeStageKeys(plan.stage.begin(), plan.stage.end());
-    std::vector<std::wstring> outgoingGroup = CollectOutgoingStageToPark(savedStage, liveValidByHwnd, seenHwnds, activeStageKeys, plan.toPark);
-    for (const std::wstring& k : outgoingGroup)
-        parkedKeys.insert(k);
-    plan.recent = BuildResumedRecentGroups(saved, plan.toPark, parkedKeys, std::move(outgoingGroup));
-    return plan;
 }
 
 } // namespace atrium

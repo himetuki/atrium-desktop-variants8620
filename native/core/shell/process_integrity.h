@@ -14,7 +14,6 @@ enum class PrivilegeMode { Standard, ElevatedSplit, ElevatedUnified, CrossAccoun
 struct ProcessSecurityContext {
     DWORD integrityRid = 0;
     std::wstring userSid;
-    LUID logonId{};
     DWORD sessionId = 0;
     bool isElevated = false;
     bool hasUiAccess = false;
@@ -55,10 +54,6 @@ DWORD SelfIntegrityRid();
 bool IsElevatedProcess();
 
 bool WindowHasHigherIntegrity(HWND window);
-
-bool IsTokenRestrictedOrFiltered(HANDLE token);
-
-bool CallerTokenSubsumesTarget(HANDLE callerToken, HANDLE targetToken);
 
 ProcessSecurityContext QueryProcessSecurityContext(HANDLE process, DWORD* errorOut = nullptr);
 

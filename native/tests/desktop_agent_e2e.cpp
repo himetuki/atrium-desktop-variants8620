@@ -41,20 +41,6 @@ template<class Pred> bool WaitUntil(Pred&& pred, DWORD timeoutMs = 4000)
     return pred();
 }
 
-std::wstring ExtractArgValue(const std::wstring& args, const std::wstring& flag)
-{
-    const size_t pos = args.find(flag);
-    if (pos == std::wstring::npos)
-        return {};
-    size_t start = pos + flag.size();
-    while (start < args.size() && args[start] == L' ')
-        ++start;
-    size_t end = start;
-    while (end < args.size() && args[end] != L' ')
-        ++end;
-    return args.substr(start, end - start);
-}
-
 struct StopThreadGuard {
     HANDLE stopEvent = nullptr;
     std::thread th;
@@ -195,36 +181,33 @@ HANDLE SpawnE2EHelperProcess(const std::wstring& args, winrt::handle* trackOut, 
     return pi.hProcess;
 }
 
-HANDLE SpawnChildAgentProcess(DWORD corePid, uint64_t gen, const std::wstring& cmdPipe, const std::wstring& evtPipe, const std::wstring& nonce,
-                              winrt::handle* trackOut, DWORD& errOut)
+HANDLE SpawnChildAgentProcess(DWORD corePid, uint64_t gen, const std::wstring& cmdPipe, const std::wstring& evtPipe, winrt::handle* trackOut, DWORD& errOut)
 {
-    return SpawnE2EHelperProcess(L"--child-agent " + std::to_wstring(corePid) + L" " + std::to_wstring(gen) + L" \"" + cmdPipe + L"\" \"" + evtPipe + L"\" \"" +
-                                     nonce + L"\"",
+    return SpawnE2EHelperProcess(L"--child-agent " + std::to_wstring(corePid) + L" " + std::to_wstring(gen) + L" \"" + cmdPipe + L"\" \"" + evtPipe + L"\"",
                                  trackOut, errOut);
 }
 
-HANDLE SpawnMockCmdChildProcess(uint64_t gen, const std::wstring& cmdPipe, const std::wstring& evtPipe, const std::wstring& nonce,
-                                const std::wstring& startedEvt, const std::wstring& gateEvt, const std::wstring& rejEvt, winrt::handle* trackOut, DWORD& errOut)
+HANDLE SpawnMockCmdChildProcess(uint64_t gen, const std::wstring& cmdPipe, const std::wstring& evtPipe, const std::wstring& startedEvt,
+                                const std::wstring& gateEvt, const std::wstring& rejEvt, winrt::handle* trackOut, DWORD& errOut)
 {
-    return SpawnE2EHelperProcess(L"--mock-cmd-child " + std::to_wstring(gen) + L" \"" + cmdPipe + L"\" \"" + evtPipe + L"\" \"" + nonce + L"\" \"" +
-                                     startedEvt + L"\" \"" + gateEvt + L"\" \"" + rejEvt + L"\"",
+    return SpawnE2EHelperProcess(L"--mock-cmd-child " + std::to_wstring(gen) + L" \"" + cmdPipe + L"\" \"" + evtPipe + L"\" \"" + startedEvt + L"\" \"" +
+                                     gateEvt + L"\" \"" + rejEvt + L"\"",
                                  trackOut, errOut);
 }
 
 int RunMockCmdChild(int argc, LPWSTR* argv)
 {
-    if (argc < 9)
+    if (argc < 8)
         return 1;
     const uint64_t gen = std::wcstoull(argv[2], nullptr, 10);
     const std::wstring cmdPipe = argv[3];
     const std::wstring evtPipe = argv[4];
-    const std::wstring nonce = argv[5];
     const auto openEvt = [](const wchar_t* n) {
         return std::wstring_view(n) == L"-" ? winrt::handle{} : winrt::handle{OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, n)};
     };
-    const winrt::handle started{openEvt(argv[6])};
-    const winrt::handle gate{openEvt(argv[7])};
-    const winrt::handle rej{openEvt(argv[8])};
+    const winrt::handle started{openEvt(argv[5])};
+    const winrt::handle gate{openEvt(argv[6])};
+    const winrt::handle rej{openEvt(argv[7])};
     const winrt::handle srv{CreateSameUserNamedPipeServer(cmdPipe)};
     const winrt::handle ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
@@ -238,7 +221,7 @@ int RunMockCmdChild(int argc, LPWSTR* argv)
         AgentCommandMessage cmd;
         if (!ReadPipeMessageOverlapped(srv.get(), ov, stop.get(), raw, disc) || !ValidateAndParseAgentCommand(raw, cmd))
             break;
-        AgentCommandReply reply{true, pid, gen, HostSendStatus::Sent, false, L"", nonce};
+        AgentCommandReply reply{true, pid, gen, HostSendStatus::Sent, false, L""};
         if (cmd.type == AgentCommandType::Ping && evtPipe != L"-") {
             std::string evtReply;
             AgentEventMessage snap{AgentEventType::TraySnapshot};
@@ -279,7 +262,7 @@ bool MaybeRunChildProcess(int& exitCodeOut)
         ArgvGuard& operator=(const ArgvGuard&) = delete;
     } argvGuard(argv);
 
-    if (argc >= 9 && std::wstring_view(argv[1]) == L"--mock-cmd-child") {
+    if (argc >= 8 && std::wstring_view(argv[1]) == L"--mock-cmd-child") {
         exitCodeOut = RunMockCmdChild(argc, argv);
         return true;
     }
@@ -289,7 +272,6 @@ bool MaybeRunChildProcess(int& exitCodeOut)
         DesktopAgentHostOptions opts;
         opts.cmdPipeOverride = argv[4];
         opts.evtPipeOverride = argv[5];
-        opts.nonce = (argc >= 7) ? argv[6] : L"";
         exitCodeOut = RunDesktopAgentWithOptions(corePid, gen, GetModuleHandleW(nullptr), opts);
         return true;
     }
@@ -298,23 +280,11 @@ bool MaybeRunChildProcess(int& exitCodeOut)
 
 TEST(DesktopAgentE2eTest, RealMultiProcessAgentLifecycle)
 {
-    const std::wstring n1 = GenerateAgentSpawnNonce();
-    const std::wstring n2 = GenerateAgentSpawnNonce();
-    EXPECT_TRUE(n1.size() == 32 && n2.size() == 32 && n1 != n2) << "GenerateAgentSpawnNonce produces unique 32-char hex nonces";
-    EXPECT_TRUE(std::ranges::all_of(n1, [](wchar_t ch) { return (ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f'); }))
-        << "spawn nonce uses lowercase hex chars";
-    AgentCommandReply nonceReply{true, 42, 7, HostSendStatus::Sent, false, L"", n1};
-    AgentCommandReply parsedNonceReply;
-    EXPECT_TRUE(ValidateAndParseAgentCommandReply(SerializeAgentCommandReply(nonceReply), parsedNonceReply) && parsedNonceReply.nonce == n1)
-        << "AgentCommandReply nonce round-trips through JSON";
-
     constexpr uint64_t kGen = 9000000000000000101ULL;
     const DWORD selfPid = GetCurrentProcessId();
     const std::wstring cmdPipe = UniquePipe(L"ProcCmd", 1);
     const std::wstring evtPipe = UniquePipe(L"ProcEvt", 1);
-    std::mutex mu;
     ChildProcsGuard childProcs;
-    std::vector<std::wstring> seenNonces;
 
     DesktopAgentClientOptions opts;
     opts.corePid = selfPid;
@@ -325,17 +295,11 @@ TEST(DesktopAgentE2eTest, RealMultiProcessAgentLifecycle)
     opts.allowSameProcessPeer = false;
     opts.allowElevatedTestPeer = true;
     opts.pingWaitMs = 4000;
-    opts.spawnAgentOverride = [&](const std::wstring& args, DWORD& errOut) -> HANDLE {
-        const std::wstring nonce = ExtractArgValue(args, L"--agent-nonce");
+    opts.spawnAgentOverride = [&](const std::wstring&, DWORD& errOut) -> HANDLE {
         winrt::handle tracked;
-        HANDLE proc = SpawnChildAgentProcess(selfPid, kGen, cmdPipe, evtPipe, nonce, &tracked, errOut);
-        if (proc) {
-            {
-                std::lock_guard lock(mu);
-                seenNonces.push_back(nonce);
-            }
+        HANDLE proc = SpawnChildAgentProcess(selfPid, kGen, cmdPipe, evtPipe, &tracked, errOut);
+        if (proc)
             childProcs.Add(std::move(tracked));
-        }
         return proc;
     };
 
@@ -367,47 +331,9 @@ TEST(DesktopAgentE2eTest, RealMultiProcessAgentLifecycle)
         bool clickThroughOk2 = false;
         EXPECT_TRUE(WaitUntil([&] { return CountOverlayWindowsForPid(pid2, &barRect, &clickThroughOk2) == 1; }, 4000) && clickThroughOk2)
             << "supervisor automatically replayed click-through SyncDropBars to child #2";
-        {
-            std::lock_guard lock(mu);
-            EXPECT_TRUE(seenNonces.size() >= 2 && seenNonces[0] != seenNonces[1] && seenNonces[1].size() == 32)
-                << "respawned child agent #2 received a fresh spawn nonce";
-        }
         client.Shutdown();
     }
     childProcs.Cleanup();
-
-    // Wrong --agent-nonce injection must be rejected and never marked Running().
-    const std::wstring badCmdPipe = UniquePipe(L"BadNonceCmd", 2);
-    const std::wstring badEvtPipe = UniquePipe(L"BadNonceEvt", 2);
-    std::atomic_bool everRunning{false};
-    ChildProcsGuard badProcs(true);
-    DesktopAgentClientOptions badOpts;
-    badOpts.corePid = selfPid;
-    badOpts.generation = kGen + 1;
-    badOpts.cmdPipeOverride = badCmdPipe;
-    badOpts.evtPipeOverride = badEvtPipe;
-    badOpts.launchSupervisor = true;
-    badOpts.allowSameProcessPeer = false;
-    badOpts.allowElevatedTestPeer = true;
-    badOpts.pingWaitMs = 400;
-    badOpts.spawnAgentOverride = [&](const std::wstring&, DWORD& errOut) -> HANDLE {
-        winrt::handle tracked;
-        HANDLE proc = SpawnChildAgentProcess(selfPid, kGen + 1, badCmdPipe, badEvtPipe, L"wrong-nonce-deadbeef", &tracked, errOut);
-        if (proc)
-            badProcs.Add(std::move(tracked));
-        return proc;
-    };
-    DesktopAgentCallbacks badCb;
-    badCb.onAgentPidChanged = [&](DWORD pid) {
-        if (pid != 0)
-            everRunning.store(true);
-    };
-    {
-        DesktopAgentClient badClient(badCb, badOpts);
-        EXPECT_TRUE(WaitUntil([&] { return badClient.Degraded(); }, 12000)) << "wrong-nonce agent spawns exhaust retries into degraded mode";
-        EXPECT_TRUE(!badClient.Running() && !everRunning.load()) << "wrong-nonce child process never marked Running()";
-        badClient.Shutdown();
-    }
 }
 
 TEST(DesktopAgentE2eTest, WaitOverlappedTimeoutWithCompletedWrite)
@@ -565,7 +491,7 @@ TEST(DesktopAgentE2eTest, OverlayShowFailure)
         if (pipe.get() != INVALID_HANDLE_VALUE) {
             std::string rawReply;
             AgentCommandReply reply;
-            AgentCommandMessage syncCmd{AgentCommandType::SyncDropBars, 0, false, {}, L"", tray::HostAction::Left, {}, {}, {{1, barRect, true}}};
+            AgentCommandMessage syncCmd{AgentCommandType::SyncDropBars, false, {}, L"", tray::HostAction::Left, {}, {}, {{1, barRect, true}}};
             EXPECT_TRUE(SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(syncCmd), rawReply, 2000) &&
                         ValidateAndParseAgentCommandReply(rawReply, reply) && !reply.ok && reply.error == L"overlay_sync_failed")
                 << "failOverlayShowForTest returns overlay_sync_failed";
@@ -590,7 +516,7 @@ TEST(DesktopAgentE2eTest, OverlayShowFailure)
         if (pipe.get() != INVALID_HANDLE_VALUE) {
             std::string rawReply;
             AgentCommandReply reply;
-            AgentCommandMessage syncCmd{AgentCommandType::SyncDropBars, 0, false, {}, L"", tray::HostAction::Left, {}, {}, {{1, barRect, true}}};
+            AgentCommandMessage syncCmd{AgentCommandType::SyncDropBars, false, {}, L"", tray::HostAction::Left, {}, {}, {{1, barRect, true}}};
             EXPECT_TRUE(SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(syncCmd), rawReply, 2000) &&
                         ValidateAndParseAgentCommandReply(rawReply, reply) && reply.ok)
                 << "SyncDropBars succeeds cleanly when failOverlayShowForTest is false";
@@ -735,12 +661,12 @@ TEST(DesktopAgentE2eTest, EvtBlockedBeforeHandshakeAndTerminatedOnExit)
                                    true,
                                    false,
                                    false,
-                                   [&](const std::wstring& args, DWORD& e) -> HANDLE {
+                                   [&](const std::wstring&, DWORD& e) -> HANDLE {
                                        winrt::handle tracked;
-                                       HANDLE h =
-                                           (spawnNum.fetch_add(1) == 0) ?
-                                               SpawnMockCmdChildProcess(gen, cmdPipe, evtPipe, L"wrong-nonce", startedName, gateName, rejName, &tracked, e) :
-                                               SpawnChildAgentProcess(selfPid, gen, cmdPipe, evtPipe, ExtractArgValue(args, L"--agent-nonce"), &tracked, e);
+                                       // Child #1 answers Ping as another instance (generation): rejected.
+                                       HANDLE h = (spawnNum.fetch_add(1) == 0) ?
+                                                      SpawnMockCmdChildProcess(gen + 1, cmdPipe, evtPipe, startedName, gateName, rejName, &tracked, e) :
+                                                      SpawnChildAgentProcess(selfPid, gen, cmdPipe, evtPipe, &tracked, e);
                                        if (tracked)
                                            childProcs.Add(std::move(tracked));
                                        return h;
@@ -754,7 +680,7 @@ TEST(DesktopAgentE2eTest, EvtBlockedBeforeHandshakeAndTerminatedOnExit)
             << "Evt rejected even genuine child PID before Ping handshake completed";
         SetEvent(gateEvt.get());
         ASSERT_TRUE(WaitUntil([&] { return client.Running() && client.AgentPid() != 0; }, 5000))
-            << "verified child #2 connected after child #1 wrong nonce rejected";
+            << "verified child #2 connected after child #1 of another generation rejected";
         const DWORD pid2 = client.AgentPid();
         client.SetTrayHosting(true);
         EXPECT_TRUE(WaitUntil([&] { return trayCalls.load() >= 1; }, 4000)) << "child #2 Evt dispatched snapshot after verified handshake";
@@ -799,12 +725,11 @@ TEST(DesktopAgentE2eTest, StaleConfirmDoesNotSkipRestartReplay)
                                    true,
                                    false,
                                    false,
-                                   [&](const std::wstring& args, DWORD& e) -> HANDLE {
-                                       const std::wstring nonce = ExtractArgValue(args, L"--agent-nonce");
+                                   [&](const std::wstring&, DWORD& e) -> HANDLE {
                                        winrt::handle tracked;
                                        HANDLE h = (spawnNum.fetch_add(1) == 0) ?
-                                                      SpawnMockCmdChildProcess(gen, cmdPipe, L"-", nonce, syncStartedName, syncGateName, L"-", &tracked, e) :
-                                                      SpawnChildAgentProcess(selfPid, gen, cmdPipe, evtPipe, nonce, &tracked, e);
+                                                      SpawnMockCmdChildProcess(gen, cmdPipe, L"-", syncStartedName, syncGateName, L"-", &tracked, e) :
+                                                      SpawnChildAgentProcess(selfPid, gen, cmdPipe, evtPipe, &tracked, e);
                                        if (tracked)
                                            childProcs.Add(std::move(tracked));
                                        return h;
@@ -886,7 +811,6 @@ TEST(DesktopAgentE2eTest, SnapshotPostFailureRetriesUntilAck)
                                      pushSnap = std::move(s);
                                      SetEvent(hostReady.get());
                                  },
-                                 L"",
                                  false,
                                  2};
     std::atomic<int> exitCode{-1};

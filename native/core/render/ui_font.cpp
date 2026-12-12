@@ -35,94 +35,71 @@ struct Face {
     winrt::com_ptr<IDWriteTypography> tabular;
 };
 
-struct FaceState {
-    std::mutex mutex;
-    bool initialized = false;
-    bool shutDown = false;
-    Face face;
-};
+std::once_flag g_faceOnce;
+Face g_face;
 
-FaceState& GlobalFaceState()
+const Face& TheFace()
 {
-    static FaceState state;
-    return state;
-}
-
-void InitFace(Face& face)
-{
-    wchar_t exe[MAX_PATH * 2] = {};
-    GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
-    std::wstring base = exe;
-    base = base.substr(0, base.find_last_of(L'\\') + 1);
-    // The package keeps one copy, with the settings app; a development build has its own.
-    std::wstring dir;
-    for (const wchar_t* sub : {L"Settings\\Fonts\\", L"Fonts\\"})
-        if (GetFileAttributesW((base + sub + L"MiSans-Medium.otf").c_str()) != INVALID_FILE_ATTRIBUTES) {
-            dir = base + sub;
-            break;
-        }
-    if (dir.empty()) {
-        Log(L"font: no MiSans next to the core, using Segoe UI");
-        return;
-    }
-    winrt::com_ptr<IDWriteFactory5> dw;
-    winrt::com_ptr<IDWriteFontSetBuilder1> builder;
-    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(dw.put()))) ||
-        FAILED(dw->CreateFontSetBuilder(builder.put())))
-        return;
-    for (const wchar_t* name : {L"MiSans-Medium.otf", L"MiSans-Demibold.otf", L"MiSans-Semibold.otf"}) {
-        winrt::com_ptr<IDWriteFontFile> file;
-        if (FAILED(dw->CreateFontFileReference((dir + name).c_str(), nullptr, file.put())) || FAILED(builder->AddFontFile(file.get()))) {
-            Log(L"font: %s unreadable in %s, using Segoe UI", name, dir.c_str());
+    std::call_once(g_faceOnce, [] {
+        wchar_t exe[MAX_PATH * 2] = {};
+        GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
+        std::wstring base = exe;
+        base = base.substr(0, base.find_last_of(L'\\') + 1);
+        // The package keeps one copy, with the settings app; a development build has its own.
+        std::wstring dir;
+        for (const wchar_t* sub : {L"Settings\\Fonts\\", L"Fonts\\"})
+            if (GetFileAttributesW((base + sub + L"MiSans-Medium.otf").c_str()) != INVALID_FILE_ATTRIBUTES) {
+                dir = base + sub;
+                break;
+            }
+        if (dir.empty()) {
+            Log(L"font: no MiSans next to the core, using Segoe UI");
             return;
         }
-    }
-    winrt::com_ptr<IDWriteFontSet> set;
-    winrt::com_ptr<IDWriteFontCollection1> collection;
-    if (FAILED(builder->CreateFontSet(set.put())) || FAILED(dw->CreateFontCollectionFromFontSet(set.get(), collection.put())))
-        return;
-    UINT32 index = 0;
-    BOOL exists = FALSE;
-    collection->FindFamilyName(L"MiSans", &index, &exists);
-    if (!exists)
-        return;
-    winrt::com_ptr<IDWriteTypography> tabular;
-    if (SUCCEEDED(dw->CreateTypography(tabular.put())))
-        tabular->AddFontFeature({DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
-    face.collection = collection;
-    face.tabular = tabular;
-    Log(L"font: MiSans");
-}
-
-Face AcquireFace()
-{
-    FaceState& state = GlobalFaceState();
-    std::lock_guard g(state.mutex);
-    if (state.shutDown)
-        return {};
-    if (!state.initialized) {
-        state.initialized = true;
-        InitFace(state.face);
-    }
-    return state.face;
+        winrt::com_ptr<IDWriteFactory5> dw;
+        winrt::com_ptr<IDWriteFontSetBuilder1> builder;
+        if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(dw.put()))) ||
+            FAILED(dw->CreateFontSetBuilder(builder.put())))
+            return;
+        for (const wchar_t* name : {L"MiSans-Medium.otf", L"MiSans-Demibold.otf", L"MiSans-Semibold.otf"}) {
+            winrt::com_ptr<IDWriteFontFile> file;
+            if (FAILED(dw->CreateFontFileReference((dir + name).c_str(), nullptr, file.put())) || FAILED(builder->AddFontFile(file.get()))) {
+                Log(L"font: %s unreadable in %s, using Segoe UI", name, dir.c_str());
+                return;
+            }
+        }
+        winrt::com_ptr<IDWriteFontSet> set;
+        winrt::com_ptr<IDWriteFontCollection1> collection;
+        if (FAILED(builder->CreateFontSet(set.put())) || FAILED(dw->CreateFontCollectionFromFontSet(set.get(), collection.put())))
+            return;
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        collection->FindFamilyName(L"MiSans", &index, &exists);
+        if (!exists)
+            return;
+        winrt::com_ptr<IDWriteTypography> tabular;
+        if (SUCCEEDED(dw->CreateTypography(tabular.put())))
+            tabular->AddFontFeature({DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
+        g_face.collection = collection;
+        g_face.tabular = tabular;
+        Log(L"font: MiSans");
+    });
+    return g_face;
 }
 
 } // namespace
 
 void ShutdownUiFont()
 {
-    FaceState& state = GlobalFaceState();
-    std::lock_guard g(state.mutex);
-    state.shutDown = true;
-    state.face.collection = nullptr;
-    state.face.tabular = nullptr;
+    g_face.collection = nullptr;
+    g_face.tabular = nullptr;
 }
 
 HRESULT UiTextFormat(IDWriteFactory* dw, float px, DWRITE_FONT_WEIGHT weight, IDWriteTextFormat** out)
 {
     if (!dw || !out)
         return E_POINTER;
-    const Face face = AcquireFace();
+    const Face& face = TheFace();
     if (!face.collection)
         return dw->CreateTextFormat(L"Segoe UI Variable Text", nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"", out);
     DWRITE_FONT_WEIGHT w = weight <= DWRITE_FONT_WEIGHT_NORMAL ? DWRITE_FONT_WEIGHT(380) :
@@ -135,7 +112,7 @@ HRESULT UiTextLayout(IDWriteFactory* dw, const std::wstring& s, IDWriteTextForma
 {
     if (!dw || !f || !out)
         return E_POINTER;
-    const Face face = AcquireFace();
+    const Face& face = TheFace();
     const bool hasIsolate = face.collection && std::ranges::any_of(s, [](wchar_t ch) { return ch >= 0x2060 && ch <= 0x2069; });
     const std::wstring stripped = hasIsolate ? StripInvisibleUiChars(s) : std::wstring{};
     const std::wstring& rendered = hasIsolate ? stripped : s;
@@ -163,7 +140,7 @@ void DrawUiText(ID2D1RenderTarget* rt, IDWriteFactory* dw, const std::wstring& s
 {
     if (!rt || !dw || !f || !b)
         return;
-    const Face face = AcquireFace();
+    const Face& face = TheFace();
     const bool hasIsolate = face.collection && std::ranges::any_of(s, [](wchar_t ch) { return ch >= 0x2060 && ch <= 0x2069; });
     const std::wstring stripped = hasIsolate ? StripInvisibleUiChars(s) : std::wstring{};
     const std::wstring& rendered = hasIsolate ? stripped : s;

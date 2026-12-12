@@ -4,6 +4,7 @@
 #include "clock.h"
 #include "localization.h"
 #include "log.h"
+#include "posted.h"
 #include "shell/keyboard_hook.h"
 #include "shell/shell_icon.h"
 #include "ui/start_menu_metrics.h"
@@ -83,18 +84,7 @@ StartMenu::StartMenu(HINSTANCE instance, TaskModel& tasks, AppCatalog& catalog)
         layout_.custom ? L"arranged by the user" : L"the Windows start menu's pins");
 }
 
-StartMenu::~StartMenu()
-{
-    RemoveMouseWatcher();
-    {
-        std::lock_guard g(workerMu_);
-        workerStop_ = true;
-        locationJobs_.clear();
-    }
-    workerCv_.notify_all();
-    if (worker_.joinable())
-        worker_.join();
-}
+StartMenu::~StartMenu() { RemoveMouseWatcher(); }
 
 void StartMenu::RemoveMouseWatcher()
 {
@@ -165,39 +155,37 @@ void StartMenu::LoadAccount()
         accountLoaded_ = true;
         return;
     }
+    const HWND hwnd = surface_.Hwnd();
+    if (!hwnd)
+        return;
     accountLoading_ = true;
-    {
-        std::lock_guard g(workerMu_);
-        if (workerStop_)
+    auto cb = [](PTP_CALLBACK_INSTANCE, PVOID ctx) {
+        const HWND target = static_cast<HWND>(ctx);
+        if (!IsWindow(target))
             return;
-        accountRequested_ = true;
-        if (!worker_.joinable())
-            worker_ = std::thread([this] { WorkerLoop(); });
-    }
-    workerCv_.notify_one();
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        auto loaded = std::make_unique<LoadedAccount>(ReadAccountDetails());
+        if (SUCCEEDED(com))
+            CoUninitialize();
+        if (IsWindow(target))
+            PostOwned(target, WM_START_ACCOUNT, 0, std::move(loaded));
+    };
+    if (!TrySubmitThreadpoolCallback(cb, hwnd, nullptr))
+        accountLoading_ = false;
 }
 
-void StartMenu::TakeAccountResult()
+void StartMenu::TakeAccountResult(LPARAM l)
 {
-    AccountResult res;
-    bool ready = false;
-    {
-        std::lock_guard g(workerMu_);
-        if (accountResultReady_) {
-            res = std::move(accountResult_);
-            accountResultReady_ = false;
-            ready = true;
-        }
-    }
+    auto res = TakePosted<LoadedAccount>(l);
     accountLoading_ = false;
     accountLoaded_ = true;
-    if (!ready)
+    if (!res)
         return;
-    if (!res.name.empty())
-        userName_ = std::move(res.name);
-    if (!res.avatar.Empty()) {
+    if (!res->name.empty())
+        userName_ = std::move(res->name);
+    if (!res->avatar.Empty()) {
         surface_.ForgetImage(L"avatar");
-        avatar_ = std::move(res.avatar);
+        avatar_ = std::move(res->avatar);
     }
     if (surface_.Visible())
         surface_.Invalidate();
@@ -205,57 +193,22 @@ void StartMenu::TakeAccountResult()
 
 void StartMenu::QueueLocation(const CatalogApp& app)
 {
-    {
-        std::lock_guard g(workerMu_);
-        if (workerStop_)
-            return;
-        locationJobs_.push_back(app);
-        if (!worker_.joinable())
-            worker_ = std::thread([this] { WorkerLoop(); });
-    }
-    workerCv_.notify_one();
-}
-
-void StartMenu::WorkerLoop()
-{
-    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    for (;;) {
-        bool doAccount = false;
-        std::optional<CatalogApp> locApp;
-        {
-            std::unique_lock lock(workerMu_);
-            workerCv_.wait(lock, [this] { return workerStop_ || accountRequested_ || !locationJobs_.empty(); });
-            if (workerStop_)
-                break;
-            if (!locationJobs_.empty()) {
-                locApp = std::move(locationJobs_.front());
-                locationJobs_.pop_front();
-            } else if (accountRequested_) {
-                accountRequested_ = false;
-                doAccount = true;
+    auto job = std::make_unique<CatalogApp>(app);
+    auto cb = [](PTP_CALLBACK_INSTANCE, PVOID ctx) {
+        std::unique_ptr<CatalogApp> target(static_cast<CatalogApp*>(ctx));
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if (const std::wstring path = AppCatalog::FileLocation(*target); !path.empty()) {
+            if (PIDLIST_ABSOLUTE item = ILCreateFromPathW(path.c_str())) {
+                SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+                ILFree(item);
             }
         }
-        if (locApp) {
-            if (const std::wstring path = AppCatalog::FileLocation(*locApp); !path.empty()) {
-                if (PIDLIST_ABSOLUTE item = ILCreateFromPathW(path.c_str())) {
-                    SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
-                    ILFree(item);
-                }
-            }
-        } else if (doAccount) {
-            LoadedAccount loaded = ReadAccountDetails();
-            {
-                std::lock_guard g(workerMu_);
-                if (workerStop_)
-                    break;
-                accountResult_ = {std::move(loaded.name), std::move(loaded.avatar)};
-                accountResultReady_ = true;
-            }
-            PostMessageW(surface_.Hwnd(), WM_START_ACCOUNT, 0, 0);
-        }
+        if (SUCCEEDED(com))
+            CoUninitialize();
+    };
+    if (TrySubmitThreadpoolCallback(cb, job.get(), nullptr)) {
+        [[maybe_unused]] CatalogApp* raw = job.release();
     }
-    if (SUCCEEDED(com))
-        CoUninitialize();
 }
 
 // ---- Opening, closing, contents ----
@@ -731,7 +684,7 @@ bool StartMenu::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
         result = 0;
         return true;
     case WM_START_ACCOUNT:
-        TakeAccountResult();
+        TakeAccountResult(l);
         result = 0;
         return true;
     case WM_ACTIVATE:

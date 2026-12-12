@@ -1914,7 +1914,7 @@ finally
                     {
                         FinishOverlapped(notifyPipe, ev, ref ov, ConnectNamedPipe(notifyPipe, ref ov), "ConnectNamedPipe");
                         ev.Reset();
-                        byte[] buf = new byte[64];
+                        byte[] buf = GC.AllocateArray<byte>(64, pinned: true);
                         if (ReadFile(notifyPipe, buf, (uint)buf.Length, out uint immRead, ref ov))
                             sawAnyBytesOnReject = immRead > 0;
                         else if (Marshal.GetLastWin32Error() == 997 /* ERROR_IO_PENDING */ && ev.WaitOne(5000))
@@ -1935,7 +1935,6 @@ finally
         }
     }
 }
-await CoreClientConcurrencyTests.RunAsync();
 Console.WriteLine("Hardening regression checks passed.");
 
 internal partial class Program
@@ -2058,14 +2057,16 @@ internal partial class Program
         {
             FinishOverlapped(pipe, ev, ref ov, ConnectNamedPipe(pipe, ref ov), "ConnectNamedPipe");
             ev.Reset();
-            byte[] buf = new byte[4096];
+            // Overlapped buffers must stay put until completion; P/Invoke only pins for the call.
+            byte[] buf = GC.AllocateArray<byte>(4096, pinned: true);
             uint read = FinishOverlapped(pipe, ev, ref ov, ReadFile(pipe, buf, (uint)buf.Length, out _, ref ov), "ReadFile");
             string actual = Encoding.UTF8.GetString(buf, 0, (int)read);
             if (actual != expectedRequest)
                 throw new InvalidOperationException($"Unexpected pipe request: {actual}");
 
             ev.Reset();
-            byte[] resp = Encoding.UTF8.GetBytes(replyText);
+            byte[] resp = GC.AllocateUninitializedArray<byte>(Encoding.UTF8.GetByteCount(replyText), pinned: true);
+            Encoding.UTF8.GetBytes(replyText, resp);
             uint written = FinishOverlapped(pipe, ev, ref ov, WriteFile(pipe, resp, (uint)resp.Length, out _, ref ov), "WriteFile");
             if (written != resp.Length)
                 throw new InvalidOperationException("Pipe server failed to write full response.");

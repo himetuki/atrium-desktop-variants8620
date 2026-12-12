@@ -228,6 +228,15 @@ TEST(AppProcessesTest, Termination)
         << "current process descendants stay alive when it is skipped";
 }
 
+TEST(AppProcessesTest, ShowDesktopKeepsFullscreenPlayer)
+{
+    EXPECT_TRUE(KeepCloakedTask(DWM_CLOAKED_SHELL, true, false, true));
+    EXPECT_TRUE(KeepCloakedTask(DWM_CLOAKED_SHELL, false, true, true));
+    EXPECT_FALSE(KeepCloakedTask(DWM_CLOAKED_SHELL, false, false, true));
+    EXPECT_FALSE(KeepCloakedTask(DWM_CLOAKED_SHELL, true, false, false));
+    EXPECT_FALSE(KeepCloakedTask(DWM_CLOAKED_APP, true, false, true));
+}
+
 TEST(AppProcessesTest, TaskRules)
 {
     EXPECT_TRUE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, false, 1200, 800)) << "normal overlapped window is accepted";

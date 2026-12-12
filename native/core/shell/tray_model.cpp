@@ -30,8 +30,7 @@ namespace atrium {
 namespace {
 
 constexpr int kIconPx = 64;
-constexpr size_t kMaxHostNames = 128;
-constexpr size_t kMaxHostNamesAttempted = 512;
+constexpr size_t kMaxHostNames = 256;
 using InkCache = std::map<uint64_t, std::pair<std::shared_ptr<const IconImage>, bool>>;
 using HostNameMap = std::map<std::wstring, std::pair<std::wstring, std::wstring>>;
 
@@ -647,18 +646,10 @@ void TrayModel::RunMetaJob(const std::vector<std::wstring>& exes)
         return;
     {
         std::lock_guard g(mutex_);
-        for (auto& [exe, meta] : resolved) {
-            if (hostNamesAttempted_.insert(exe).second) {
-                hostNamesAttemptedOrder_.push_back(exe);
-                if (hostNamesAttemptedOrder_.size() > kMaxHostNamesAttempted)
-                    hostNamesAttempted_.erase(hostNamesAttemptedOrder_.front()), hostNamesAttemptedOrder_.pop_front();
-            }
-            hostNames_[exe] = std::move(meta), hostNameTouch_[exe] = ++hostNameGen_;
-        }
-        while (hostNames_.size() > kMaxHostNames) {
-            auto oldest = std::ranges::min_element(hostNames_, [&](const auto& a, const auto& b) { return hostNameTouch_[a.first] < hostNameTouch_[b.first]; });
-            hostNameTouch_.erase(oldest->first), hostNames_.erase(oldest);
-        }
+        if (hostNames_.size() >= kMaxHostNames)
+            hostNames_.clear();
+        for (auto& [exe, meta] : resolved)
+            hostNames_[exe] = std::move(meta);
     }
     RebuildSnapshot(false);
 }
@@ -695,10 +686,7 @@ void TrayModel::RebuildSnapshot(bool forceNotify)
     bool changed = false;
     {
         std::lock_guard g(mutex_);
-        for (const auto& h : hosted)
-            if (!h.exe.empty() && hostNames_.contains(h.exe))
-                hostNameTouch_[h.exe] = ++hostNameGen_;
-        std::erase_if(missingMetaExes, [&](const std::wstring& exe) { return hostNames_.contains(exe) || hostNamesAttempted_.contains(exe); });
+        std::erase_if(missingMetaExes, [&](const std::wstring& exe) { return hostNames_.contains(exe); });
         if (!missingMetaExes.empty())
             EnqueueMetaJobLocked(std::move(missingMetaExes));
         if ((agent ? (desktopAgent_.load() == agent) : (host_.get() == hostPtr)) && !newInk.empty()) {

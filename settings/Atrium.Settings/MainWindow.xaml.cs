@@ -158,7 +158,7 @@ public sealed partial class MainWindow : Window, IDisposable
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (_updatesClosed || _session.Closed) return;
+                    if (_session.Closed) return;
                     RefreshDisplays();
                     UpdateWindowMinimumSize();
                 }); // hotplug, DPI or work-area changed
@@ -176,7 +176,6 @@ public sealed partial class MainWindow : Window, IDisposable
             UnsubscribeTheme();
             UnsubscribeHero();
             _updateCheck?.Cancel();
-            _updatesClosed = true;
             _session.Close();
             _downloadTimer?.Stop();
             _reconnectTimer?.Stop();
@@ -259,7 +258,6 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         TintButton.Flyout?.Hide();
         RemoveProp(WinRT.Interop.WindowNative.GetWindowHandle(this), App.WindowProp);
-        _updatesClosed = true;
         UnsubscribeTheme();
         UnsubscribeHero();
         _session.Close();
@@ -705,66 +703,34 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private async void FlashSaved()
     {
-        try
-        {
-            if (_updatesClosed || _session.Closed) return;
-            int id = ++_flashId;
-            DirtyText.Text = Loc.T("Saved");
-            DirtyDot.Fill = new SolidColorBrush(Color.FromArgb(255, 0x30, 0xD1, 0x58));
-            RevertButton.Visibility = SaveButton.Visibility = Visibility.Collapsed;
-            ShowSaveBar(true);
-            await Task.Delay(1600);
-            if (_updatesClosed || _session.Closed) return;
-            if (id == _flashId) ShowSaveBar(false);
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        int id = ++_flashId;
+        DirtyText.Text = Loc.T("Saved");
+        DirtyDot.Fill = new SolidColorBrush(Color.FromArgb(255, 0x30, 0xD1, 0x58));
+        RevertButton.Visibility = SaveButton.Visibility = Visibility.Collapsed;
+        ShowSaveBar(true);
+        await Task.Delay(1600);
+        if (!_session.Closed && id == _flashId) ShowSaveBar(false);
     }
 
     // At most one preview in flight; the newest state is sent when it returns,
     // so dragging a slider never queues up stale frames.
     private async void SchedulePreview()
     {
-        if (!_session.Initialized || !_client.Connected || _updatesClosed || _session.Closed || _session.HasPinOverflow) return;
+        if (!_session.Initialized || !_client.Connected || _session.Closed || _session.HasPinOverflow) return;
         if (_previewBusy) { _previewPending = true; return; }
         _previewBusy = true;
-        try
+        do
         {
-            do
-            {
-                _previewPending = false;
-                if (!_session.Initialized || _updatesClosed || _session.Closed || _session.HasPinOverflow) break;
-                await _client.PreviewAsync(CurrentSettings.Clone());
-                if (_updatesClosed || _session.Closed) return;
-                await Task.Delay(16);
-                if (_updatesClosed || _session.Closed) return;
-            } while (_previewPending && _session.Initialized && !_updatesClosed && !_session.Closed && !_session.HasPinOverflow);
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
-        finally
-        {
-            _previewBusy = false;
-        }
-        if (!_updatesClosed && !_session.Closed && !_client.Connected) ShowStatus(false);
+            _previewPending = false;
+            if (!_session.Initialized || _session.HasPinOverflow) break;
+            await _client.PreviewAsync(CurrentSettings.Clone());
+            await Task.Delay(16);
+        } while (_previewPending && _session.Initialized && !_session.Closed && !_session.HasPinOverflow);
+        _previewBusy = false;
+        if (!_session.Closed && !_client.Connected) ShowStatus(false);
     }
 
-    private async void OnSave(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (_updatesClosed || _session.Closed) return;
-            if (_session.Initialized && _saveTask == null) await SaveAsync();
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
-    }
+    private async void OnSave(object sender, RoutedEventArgs e) { if (_session.Initialized && _saveTask == null) await SaveAsync(); }
 
     private async Task<bool> SaveAsync()
     {
@@ -781,7 +747,7 @@ public sealed partial class MainWindow : Window, IDisposable
         finally
         {
             if (ReferenceEquals(_saveTask, task)) _saveTask = null;
-            if (!_updatesClosed && !_session.Closed)
+            if (!_session.Closed)
             {
                 RevertButton.IsEnabled = _session.Initialized && _session.HasUnsavedChanges;
                 SaveButton.IsEnabled = _session.Initialized && _session.HasUnsavedChanges && !_session.HasPinOverflow;
@@ -796,7 +762,7 @@ public sealed partial class MainWindow : Window, IDisposable
         var sent = _session.Draft.Clone();
         bool languageChanged = sent.Language != _session.Saved.Language;
         var result = await _client.CommitAsync(sent.Clone(), _session.InstanceId, _session.Revision);
-        if (_updatesClosed || _session.Closed) return false;
+        if (_session.Closed) return false;
         if (result.IsConflict && result.ServerSaved != null)
         {
             _session.ApplyConflict(result.ServerSaved, result.Revision, result.InstanceId);
@@ -833,18 +799,10 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private async void OnRevert(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            if (_updatesClosed || _session.Closed || !_session.Initialized) return;
-            _session.Revert(); Status.IsOpen = false;
-            LoadIntoControls(); UpdateButtons();
-            await _client.CancelAsync();
-            if (_updatesClosed || _session.Closed) return;
-        }
-        catch (Exception ex)
-        {
-            App.LogCrash(ex);
-        }
+        if (!_session.Initialized) return;
+        _session.Revert(); Status.IsOpen = false;
+        LoadIntoControls(); UpdateButtons();
+        await _client.CancelAsync();
     }
 
     // A group's "restore defaults": its parameters (and what goes with them) back to the defaults.
@@ -923,7 +881,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void FollowSystemTheme()
     {
-        if (_updatesClosed || App.ThemeOverride != null) return;
+        if (_session.Closed || App.ThemeOverride != null) return;
         var background = _colors.GetColorValue(UIColorType.Background);
         bool dark = background.R + background.G + background.B < 3 * 128;
         RootGrid.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;

@@ -6,7 +6,6 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <string>
 #include <vector>
 
@@ -104,79 +103,6 @@ void WriteEmptyFile(const std::filesystem::path& p)
 
 } // namespace
 
-TEST(DesktopShelfTest, SyncWatchesRetriesMissingDirectoryAndPrunesRemoved)
-{
-    TempShelfDir tmp(L"sync");
-    const std::filesystem::path dir1 = tmp.root / L"d1";
-    const std::filesystem::path dir2 = tmp.root / L"d2";
-    std::filesystem::create_directories(dir1);
-
-    std::map<std::wstring, HANDLE> watches;
-    EXPECT_FALSE(SyncShelfDirWatches(watches, {dir1.wstring(), dir2.wstring()}));
-    ASSERT_EQ(watches.size(), 1u);
-    const HANDLE firstHandle = watches[dir1.wstring()];
-    EXPECT_EQ(ShelfWaitTimeoutMs(false, false, watches.size()), 3000u);
-
-    std::filesystem::create_directories(dir2);
-    EXPECT_TRUE(SyncShelfDirWatches(watches, {dir1.wstring(), dir2.wstring()}));
-    ASSERT_EQ(watches.size(), 2u);
-    EXPECT_EQ(watches[dir1.wstring()], firstHandle);
-    EXPECT_EQ(ShelfWaitTimeoutMs(true, false, watches.size()), INFINITE);
-    EXPECT_EQ(ShelfWaitTimeoutMs(true, true, watches.size()), 3000u);
-
-    // Empty desktop lookup forces fallback polling even if the remaining directory is watched.
-    EXPECT_FALSE(SyncShelfDirWatches(watches, {dir1.wstring(), L""}));
-    ASSERT_EQ(watches.size(), 1u);
-    EXPECT_TRUE(watches.contains(dir1.wstring()));
-
-    CloseShelfDirWatches(watches);
-    EXPECT_TRUE(watches.empty());
-}
-
-TEST(DesktopShelfTest, RearmFailureOnFirstWatchDoesNotStarveSecondWatch)
-{
-    TempShelfDir tmp(L"drain");
-    const std::filesystem::path dir1 = tmp.root / L"d1";
-    const std::filesystem::path dir2 = tmp.root / L"d2";
-    std::filesystem::create_directories(dir1);
-    std::filesystem::create_directories(dir2);
-
-    std::map<std::wstring, HANDLE> watches;
-    ASSERT_TRUE(SyncShelfDirWatches(watches, {dir1.wstring(), dir2.wstring()}));
-    const HANDLE h1 = watches[dir1.wstring()];
-    const HANDLE h2 = watches[dir2.wstring()];
-
-    WriteEmptyFile(dir1 / L"a.txt");
-    WriteEmptyFile(dir2 / L"b.txt");
-    ASSERT_EQ(WaitForSingleObject(h1, 2000), WAIT_OBJECT_0);
-    ASSERT_EQ(WaitForSingleObject(h2, 2000), WAIT_OBJECT_0);
-
-    bool closedH1 = false;
-    ShelfWatchOps ops;
-    ops.rearm = [&](HANDLE h) -> BOOL {
-        if (h == h1)
-            return FALSE;
-        return FindNextChangeNotification(h);
-    };
-    ops.close = [&](HANDLE h) -> BOOL {
-        if (h == h1)
-            closedH1 = true;
-        return FindCloseChangeNotification(h);
-    };
-
-    DrainShelfDirWatches(watches, [] { return false; }, ops);
-    EXPECT_TRUE(closedH1);
-    EXPECT_FALSE(watches.contains(dir1.wstring()));
-    ASSERT_TRUE(watches.contains(dir2.wstring()));
-    EXPECT_EQ(watches[dir2.wstring()], h2);
-    EXPECT_EQ(WaitForSingleObject(h2, 0), WAIT_TIMEOUT);
-
-    // Missing watch is cleanly re-acquired on the next sync pass.
-    EXPECT_TRUE(SyncShelfDirWatches(watches, {dir1.wstring(), dir2.wstring()}));
-    EXPECT_EQ(watches.size(), 2u);
-    CloseShelfDirWatches(watches);
-}
-
 TEST(DesktopShelfTest, WorkerObservesTempDirectoryAndStopsCleanly)
 {
     TempShelfDir tmp(L"worker");
@@ -187,7 +113,7 @@ TEST(DesktopShelfTest, WorkerObservesTempDirectoryAndStopsCleanly)
     ShelfNotifyWindow win;
     ASSERT_NE(win.hwnd, nullptr);
     {
-        DesktopShelf shelf(win.hwnd, ShelfNotifyWindow::kMsg, [p = dir1.wstring()] { return std::vector<std::wstring>{p}; });
+        DesktopShelf shelf(win.hwnd, ShelfNotifyWindow::kMsg, {dir1.wstring()});
         shelf.SetActive(true, 32);
 
         const ULONGLONG readyDeadline = GetTickCount64() + 4000;

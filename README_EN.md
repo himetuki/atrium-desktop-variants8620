@@ -7,7 +7,7 @@
 <p align="center">
   <b>More than a desktop theme.</b><br>
   Windows as you know it, with a pane of real-time refracting liquid glass,<br>
-  and one design language joining the taskbar, menu bar, start menu, Launchpad, control centre, notifications and widgets.
+  and one design language joining the taskbar, menu bar, start menu, Launchpad, Spotlight, control centre, notifications and widgets.
 </p>
 
 <p align="center">
@@ -34,7 +34,7 @@ The Windows desktop is several generations of design stacked on top of each othe
 - **One design language**: corners, spacing, type and motion follow one set of rules, and the same control feels the same wherever it appears.
 - **Four independent modules**: the taskbar, the menu bar, desktop widgets and Stage Manager turn on and off on their own. Use just one if you like.
 - **Multilingual interface**: choose 简体中文, English, Русский, Türkçe, or Follow Windows under System → Language; the bar, panels, menus, notifications, widgets and settings switch together. Strings live under `locales/`, one JSON file per language; an untranslated key falls back to English.
-- **Clean**: no code injected into system processes, and no system files changed. By default it installs no services and needs no administrator rights; only if you explicitly enable Spotlight Enhanced Search does it install the optional `AtriumIndexer` (`LocalSystem`) Windows service via a single UAC prompt, communicating locally over `\\.\pipe\AtriumIndexer`, which can be removed anytime in Settings or by the uninstaller. When you quit, Windows' own taskbar comes back as usual.
+- **Clean**: no code injected into system processes, and no system files changed. By default it installs no services and needs no administrator rights; only if you explicitly turn on Enhanced search in Spotlight does it install the optional `AtriumIndexer` (`LocalSystem`) Windows service via a single UAC prompt, communicating locally over `\\.\pipe\AtriumIndexer`, which can be removed anytime in Settings or by the uninstaller. When you quit, Windows' own taskbar comes back as usual.
 
 ## Features
 
@@ -46,6 +46,8 @@ The Windows desktop is several generations of design stacked on top of each othe
 
 The glass bends what is behind it, with a touch of highlight and dispersion at the edge. Liquid (left) is the clearer one, frosted (right) the calmer one; transparency, blur and refraction can be tuned in the settings. Text on the glass switches between dark and light with the brightness behind it.
 
+**Each surface on its own**: on the Material page in Settings, the taskbar, start menu, Launchpad, Spotlight and desktop widgets each have a "Use the global material" switch. Turn it off and that surface gets a material of its own: preset, transparency, blur, refraction, edge, dispersion, highlight, shadow and tint, starting from the global one, with the preview showing that surface. A clear liquid taskbar with a calmer frosted Launchpad and widgets, for instance. The popups (notifications, control centre, tray, calendar and menus) always use the global material.
+
 ### Taskbar
 
 <p align="center">
@@ -53,6 +55,7 @@ The glass bends what is behind it, with a touch of highlight and dispersion at t
 </p>
 
 - A floating capsule of glass at the bottom of the screen. Icons swell like a wave under the pointer; rest for a moment and the app's name appears.
+- Start, Launchpad and Spotlight at the left; File Stacks, the tray, the input method, the status ring, now playing, the clock and notifications at the right, each of which can be turned off in Settings. An app with unread messages carries a red count, and its plate lights up when it needs you.
 - Rest on an open app to see a live preview of each of its windows, and switch to or close one from there.
 - Right-click an icon for the app's own jump list, as on the Windows taskbar: pinned and recent files, folders and workspaces, and the app's tasks (a browser's new or private window), plus run as administrator and properties. The settings can turn it off for the plain menu.
 - Drag pinned apps to reorder them. When the app in front goes full screen or maximised, the bar steps aside (or keep it up, or always hidden). While a game, video or anything else fills the whole screen, the pointer at the bottom edge does not bring the bar up, just like the Windows taskbar, so a full-screen game is never pushed back to the desktop. Optionally, Win + 1…9 open the bar's apps.
@@ -63,13 +66,13 @@ The glass bends what is behind it, with a touch of highlight and dispersion at t
 ### Menu bar
 
 <p align="center">
-  <img src="docs/images/readme/menubar.jpg" alt="A light menu bar along the top of the screen: Atrium, Settings and Files at the left; kept apps, input method, weather, Bluetooth, battery, network, control centre and clock at the right; the control centre open below it at the right" width="100%">
+  <img src="docs/images/readme/menubar.jpg" alt="A transparent menu bar along the top of the screen: Atrium, Settings and Files at the left; two kept chat apps, input method, weather, Bluetooth, battery, network, Spotlight, control centre, now playing and clock at the right; the pointer on the weather, the taskbar below" width="100%">
 </p>
 
-As on macOS, a menu bar runs along the top of the main display; turn it on under Menu bar in Settings. Like the system taskbar it keeps its strip of the screen, so maximized windows end below it; it steps aside while a full-screen app is in front and slides back when the pointer reaches the top edge.
+As on macOS, a menu bar runs along the top of the screen; turn it on under Menu bar in Settings. Like the system taskbar it keeps its strip of the screen, so maximized windows end below it; it steps aside while a full-screen app is in front and slides back when the pointer reaches the top edge. With several displays the menu bar follows the taskbar: every display the taskbar is on has its own, and a panel opens below the one clicked.
 
 - **Left**: Atrium opens Atrium's settings, Settings opens Windows Settings, Files opens a new File Explorer window.
-- **Right**: input method, weather, Bluetooth, battery, network, control centre and clock, each of which can be turned off. Wi‑Fi and Bluetooth open their own page of the control centre, the control centre opens all of it, the clock opens the calendar and the weather opens Windows Weather; the battery only shows its charge.
+- **Right**: weather, Bluetooth, battery and network are always there; the tray, input method, Spotlight, control centre, now playing and clock are turned on under "Show on the menu bar" on their own pages. Wi‑Fi and Bluetooth open their own page of the control centre, the control centre opens all of it, the magnifier opens [Spotlight](#spotlight), the bars open the now playing card, the clock opens the calendar and the weather opens a weather page (now, the next hours and the next days, with Windows Weather a click away at its foot); the battery only shows its charge.
 - **Kept apps**: keep the tray apps you use most on the menu bar. Their icons are live, show a red dot when something is waiting, and answer clicks, double clicks and right-clicks exactly as in the tray.
 
 <p align="center">
@@ -77,6 +80,34 @@ As on macOS, a menu bar runs along the top of the main display; turn it on under
 </p>
 
 Four styles: **light** and **dark** use Windows' own acrylic; **transparent** has no backing, and its text turns dark over light parts of the desktop and white over dark ones, region by region; **follow system** switches with Windows' light and dark mode.
+
+### Spotlight
+
+<p align="center">
+  <img src="docs/images/readme/spotlight.jpg" alt="Spotlight searching for 预算 (budget): the top hit a spreadsheet on drive D, then folders on drives D and E and documents from several places; the pointer on a document, a show-in-folder button at the end of its row" width="100%">
+</p>
+
+Press Alt + Space (or Ctrl + Space, or no shortcut at all) or click the magnifier on the menu bar, and a field of glass appears near the top of the display under the pointer, as Spotlight does on macOS. Results come as you type, the glass growing down to hold them.
+
+- **Everything in one place**: the results come in sections (top hit, applications, system settings, folders, documents), and a last row carries the same words on to File Explorer's search. Apps, Windows settings and tools come from the same catalog as the start menu, pinyin initials included.
+- **Sums and conversions**: type a sum or a unit (`12*(3+4)`, `5 km`, `72 F to C`, `1.5 GB in MB`) and the answer comes first; Enter copies it.
+- **Narrowing down**: the three round buttons at the field's end (or Ctrl + 1/2/3, Tab) keep the search to apps, files or settings.
+- **Keyboard first**: the arrows pick a row, Enter opens it, Ctrl + Enter shows it in its folder, Esc clears the field and then closes. With the pointer on a row, a button at its end shows the item in File Explorer; anywhere else on the row still opens it.
+
+<p align="center">
+  <img src="docs/images/readme/spotlight-answers.jpg" alt="Left, a sum typed in and answered, 2208; right, 5 km turned into 3.10686 miles and 10 里, the picked row copied with Enter" width="100%">
+</p>
+
+#### AtriumIndexer: every file on every drive
+
+Out of the box, Spotlight searches your own folders (desktop, documents, downloads and so on). Turn on Enhanced search on the Spotlight page in Settings and, after one administrator prompt, a small background service, `AtriumIndexer`, is installed; from then on every file and folder on every local drive is found by name as you type.
+
+- **Fast**: NTFS drives are read straight from their own file table (`$MFT`, read-only) instead of walking folder after folder, and the USN journal keeps the index current as files are created, deleted and renamed. The index is kept on disk with checksums, so after a restart it picks up where it left off instead of rebuilding.
+- **Not only NTFS**: USB sticks and exFAT or FAT drives are walked and then watched for changes. They are indexed when plugged in and dropped from the results when unplugged, and the service never holds up a safe eject.
+- **Ranked**: names that start with what you typed come first, your own folders before the system's, and files you recently opened from Spotlight rise to the top, fading back over time (kept per user).
+- **Pinyin**: full pinyin and initials both match Chinese names; `ysb` finds 预算表.
+- **Precise**: Everything-style terms work too: `ext:pdf` by extension, `size:>10mb` by size, `dm:7d` by date modified, `folder:` / `file:` for only one kind, `-word` to exclude, `*` wildcards, and a term with `\` matches the path.
+- **Safe**: the service runs as `LocalSystem` from `%ProgramFiles%\Atrium\Indexer` and answers only on the local named pipe `\\.\pipe\AtriumIndexer`, refusing remote clients. Every query is filtered for the user asking, so other users' personal folders stay out of the results, and Atrium checks that it is really talking to the system service. Turning Enhanced search off in Settings, or uninstalling Atrium, removes the service.
 
 ### Start menu
 
@@ -132,7 +163,7 @@ While a music or video app plays, five bars appear to the right of the status ri
 Instead of a row of battery, network and volume icons, the right of the bar has a single ring. The outer ring is the battery, with a bolt in its gap while charging; the centre is Wi‑Fi. When you change the volume or brightness, the ring turns into that level and goes back to battery and Wi‑Fi 1.5 seconds later. Scroll over the ring to change the volume. If you prefer the Windows look, switch to network, volume and battery icons side by side.
 
 <p align="center">
-  <img src="docs/images/readme/control-center.jpg" alt="The control centre: Wi‑Fi and Bluetooth, battery, casting, Stage Manager, Do Not Disturb, display brightness and sound, each its own piece of glass" width="100%">
+  <img src="docs/images/readme/control-center.jpg" alt="The control centre: Wi‑Fi and Bluetooth at the top left, battery and casting at the top right; below them two rows of modules arranged by hand: a Stage Manager tile with round Dark mode and Do Not Disturb buttons, then round Settings and Screenshot buttons with a Hide desktop icons tile, the ones turned on lit whole; then display brightness and sound, each its own piece of glass" width="100%">
 </p>
 
 Click the ring for the control centre: Wi‑Fi, Bluetooth, battery, casting, Stage Manager, display brightness, sound and output device, and a volume for each app. Expand a Wi‑Fi network inline to enter a password and connect, or disconnect and forget saved networks (enterprise login networks hand off to Windows); connect or disconnect headphones and speakers right in Bluetooth; adjust brightness per monitor across multiple displays (via DDC/CI for external monitors, noting any unsupported ones). Do Not Disturb, dark mode, energy saver, mobile hotspot, airplane mode, Hide Desktop Icons, plus Screenshot, Screen Recording, Calculator and Settings shortcuts can be arranged row by row in Settings — pick a layout per row (full width, two tiles, one tile plus two round buttons, or four round buttons) and choose a module for each slot. Click the clock for a calendar with the Chinese lunar calendar and holidays.
@@ -152,6 +183,8 @@ Under Notifications → Notification position in Settings, choose Follow taskbar
 </p>
 
 Eleven kinds — clock, digital clock, calendar (with the lunar calendar), weather, battery, Bluetooth devices, network, system monitor, notes, reminders and photos — in three sizes. The medium clock and digital clock show the time in a few cities; right-click and choose 更改城市… (Change city) to swap any of them. They snap to a grid wherever you drop them; hover one and an arc appears at its lower corner, drag it to resize. Widgets sit below all windows and come to the top when you press Win + D.
+
+With several displays, each display has widgets of its own: a display seen for the first time starts with a copy of the main display's widgets (contents included), and from then on each set is its own. Drag a widget to another display and it belongs there; a display that is unplugged keeps its widgets, and they come back with it. Settings can put them back on a single display.
 
 <p align="center">
   <img src="docs/images/readme/widget-materials.jpg" alt="The widgets' three materials: like the taskbar, dusk and colour" width="100%">
@@ -197,7 +230,7 @@ More strip controls:
 1. Download `Atrium-<version>-win-x64.zip` from [Releases](https://github.com/wynter-yaxley/atrium-desktop/releases/latest) and unzip it anywhere.
 2. Run `Atrium.exe`. The glass taskbar appears at the bottom of the screen; on first run it imports the apps pinned to the Windows taskbar.
 3. Double-click Atrium's tray icon, or right-click it and choose 外观设置… (Appearance settings…), to open the settings: material, size, pinned apps, notifications, widgets and the four modules' switches. Check for updates on the 关于 (About) page.
-4. Right-click the tray icon and choose 退出 Atrium (Quit Atrium) to exit completely. Settings are kept in `%LOCALAPPDATA%\Atrium`. If you opted into Spotlight Enhanced Search, the optional `AtriumIndexer` service runs as `LocalSystem` from `%ProgramFiles%\Atrium\Indexer` and answers local queries over `\\.\pipe\AtriumIndexer`; you can turn it off in Settings or remove it during uninstall.
+4. Right-click the tray icon and choose 退出 Atrium (Quit Atrium) to exit completely. Settings are kept in `%LOCALAPPDATA%\Atrium`. If you turned on Enhanced search in Spotlight, the optional `AtriumIndexer` service runs as `LocalSystem` from `%ProgramFiles%\Atrium\Indexer` and answers local queries over `\\.\pipe\AtriumIndexer`; you can turn it off in Settings or remove it during uninstall.
 
 > Upgrading from `v2.7.0` or earlier with custom files inside the install folder? Extract the new release to a fresh empty folder first — see [docs/UPGRADE-MIGRATION.md](docs/UPGRADE-MIGRATION.md).
 
@@ -214,9 +247,8 @@ Atrium's releases are not code-signed, so each new version's files have no reput
 
 ## Status
 
-- **Ready for daily use**: taskbar, menu bar, start menu, Launchpad, File Stacks, Now playing, control centre, calendar, tray, notifications, desktop widgets, Stage Manager, settings.
+- **Ready for daily use**: taskbar, menu bar, start menu, Launchpad, Spotlight, File Stacks, Now playing, control centre, calendar, tray, notifications, desktop widgets, Stage Manager, settings.
 - **Experimental**: Windows notifications shown as Atrium cards; WeChat and Feishu messages; reading WeChat 4.x's local database.
-- **Not yet verified**: multiple displays, HDR, high refresh rates, sleep and wake, stable releases of Windows 11.
 - **Known limits**: recorders and remote-control apps that use DXGI desktop duplication (UU Remote, ToDesk, Sunlogin) do not see Atrium unless Remote control compatibility is on under System (the glass then shows the wallpaper); on laptops with two GPUs, Atrium needs one restart after its first run.
 
 ## Building

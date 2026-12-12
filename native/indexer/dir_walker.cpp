@@ -126,6 +126,53 @@ void RebuildDirectoryIndex(std::wstring_view normalized, DirectoryIndex& index, 
         onMutated();
 }
 
+template<class OnEntry>
+void WalkDiskSubtree(std::wstring_view rootPath, uint64_t startParentFrn, std::wstring_view startRelDir, HANDLE stopEvent, OnEntry&& onEntry)
+{
+    struct PendingDir {
+        uint64_t frn = 0;
+        std::wstring relPath;
+    };
+
+    std::deque<PendingDir> queue;
+    queue.push_back(PendingDir{startParentFrn, std::wstring(startRelDir)});
+
+    while (!queue.empty()) {
+        if (IsStopRequested(stopEvent))
+            return;
+        const PendingDir cur = std::move(queue.front());
+        queue.pop_front();
+
+        const std::wstring fullDir = JoinPath(rootPath, cur.relPath);
+        const std::wstring pattern = fullDir + L"\\*";
+
+        WIN32_FIND_DATAW data{};
+        const ScopedFindHandle find(FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
+        if (find.handle == INVALID_HANDLE_VALUE)
+            continue;
+
+        do {
+            if (IsStopRequested(stopEvent))
+                return;
+            if (IsDotOrDotDot(data.cFileName))
+                continue;
+
+            const std::wstring_view name(data.cFileName);
+            const bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            const bool isReparse = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            const uint8_t flags = FlagsFromWin32Attributes(data.dwFileAttributes, true);
+            const uint64_t size = isDir ? 0 : ((static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow);
+            const uint64_t mtime = PackFileTime(data.ftLastWriteTime);
+
+            std::wstring childRel = cur.relPath.empty() ? std::wstring(name) : (cur.relPath + L"\\" + std::wstring(name));
+            const uint64_t frn = onEntry(cur.frn, childRel, name, flags, size, mtime);
+
+            if (isDir && !isReparse)
+                queue.push_back(PendingDir{frn, std::move(childRel)});
+        } while (FindNextFileW(find.handle, &data));
+    }
+}
+
 void ApplyRdcBatchAndSubtrees(std::wstring_view normalized, const std::vector<RdcEvent>& events, DirectoryIndex& index, std::shared_mutex& storeMutex,
                               HANDLE stopEvent, std::wstring& pendingRenameOld, const std::function<void()>& onMutated)
 {
@@ -141,7 +188,11 @@ void ApplyRdcBatchAndSubtrees(std::wstring_view normalized, const std::vector<Rd
         for (const std::wstring& relDir : newSubtrees) {
             if (IsStopRequested(stopEvent))
                 break;
-            DirectoryIndex::CollectSubtreeFromDisk(normalized, relDir, stopEvent, walked);
+            WalkDiskSubtree(normalized, 0, relDir, stopEvent,
+                            [&walked](uint64_t, const std::wstring& childRel, std::wstring_view, uint8_t flags, uint64_t size, uint64_t mtime) {
+                                walked.push_back(DirectoryIndex::WalkedSubtreeEntry{childRel, FoldString(childRel), flags, size, mtime});
+                                return 0ULL;
+                            });
         }
         if (!IsStopRequested(stopEvent) && !walked.empty()) {
             std::unique_lock lock(storeMutex);
@@ -189,58 +240,14 @@ bool DirectoryIndex::WalkFull(std::wstring_view rootPath, const DirWalkOptions& 
 
 void DirectoryIndex::WalkSubtree(uint64_t startParentFrn, std::wstring_view startRelDir, HANDLE stopEvent)
 {
-    struct PendingDir {
-        uint64_t frn = 0;
-        std::wstring relPath;
-    };
-
-    std::deque<PendingDir> queue;
-    queue.push_back(PendingDir{startParentFrn, std::wstring(startRelDir)});
-
-    while (!queue.empty()) {
-        if (IsStopRequested(stopEvent))
-            return;
-        const PendingDir cur = std::move(queue.front());
-        queue.pop_front();
-
-        const std::wstring fullDir = JoinPath(store_.RootPath(), cur.relPath);
-        const std::wstring pattern = fullDir + L"\\*";
-
-        WIN32_FIND_DATAW data{};
-        const ScopedFindHandle find(FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
-        if (find.handle == INVALID_HANDLE_VALUE)
-            continue;
-
-        do {
-            if (IsStopRequested(stopEvent))
-                return;
-            if (IsDotOrDotDot(data.cFileName))
-                continue;
-
-            const std::wstring_view name(data.cFileName);
-            const bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            const bool isReparse = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-            const uint8_t flags = FlagsFromWin32Attributes(data.dwFileAttributes, true);
-            const uint64_t size = isDir ? 0 : ((static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow);
-            const uint64_t mtime = PackFileTime(data.ftLastWriteTime);
-
-            const std::wstring childRel = cur.relPath.empty() ? std::wstring(name) : (cur.relPath + L"\\" + std::wstring(name));
-            const std::wstring foldedRel = FoldString(childRel);
-
-            uint64_t frn = 0;
-            const auto existing = pathToFrn_->find(foldedRel);
-            if (existing != pathToFrn_->end()) {
-                frn = existing->second;
-            } else {
-                frn = nextFrn_++;
-                (*pathToFrn_)[foldedRel] = frn;
-            }
-            store_.Upsert(frn, cur.frn, name, flags, size, mtime);
-
-            if (isDir && !isReparse)
-                queue.push_back(PendingDir{frn, childRel});
-        } while (FindNextFileW(find.handle, &data));
-    }
+    WalkDiskSubtree(store_.RootPath(), startParentFrn, startRelDir, stopEvent,
+                    [this](uint64_t parentFrn, const std::wstring& childRel, std::wstring_view name, uint8_t flags, uint64_t size, uint64_t mtime) {
+                        auto [it, inserted] = pathToFrn_->try_emplace(FoldString(childRel), nextFrn_);
+                        if (inserted)
+                            ++nextFrn_;
+                        store_.Upsert(it->second, parentFrn, name, flags, size, mtime);
+                        return it->second;
+                    });
 }
 
 uint64_t DirectoryIndex::EnsureDirectoryChain(std::wstring_view relDir)
@@ -269,48 +276,6 @@ uint64_t DirectoryIndex::EnsureDirectoryChain(std::wstring_view relDir)
     (*pathToFrn_)[folded] = frn;
     store_.Upsert(frn, parentFrn, segName, flags, 0, mtime);
     return frn;
-}
-
-void DirectoryIndex::CollectSubtreeFromDisk(std::wstring_view rootPath, std::wstring_view startRelDir, HANDLE stopEvent, std::vector<WalkedSubtreeEntry>& out)
-{
-    std::deque<std::wstring> queue;
-    queue.emplace_back(startRelDir);
-
-    while (!queue.empty()) {
-        if (IsStopRequested(stopEvent))
-            return;
-        const std::wstring curRel = std::move(queue.front());
-        queue.pop_front();
-
-        const std::wstring fullDir = JoinPath(rootPath, curRel);
-        const std::wstring pattern = fullDir + L"\\*";
-
-        WIN32_FIND_DATAW data{};
-        const ScopedFindHandle find(FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH));
-        if (find.handle == INVALID_HANDLE_VALUE)
-            continue;
-
-        do {
-            if (IsStopRequested(stopEvent))
-                return;
-            if (IsDotOrDotDot(data.cFileName))
-                continue;
-
-            const std::wstring_view name(data.cFileName);
-            const bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            const bool isReparse = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-            const uint8_t flags = FlagsFromWin32Attributes(data.dwFileAttributes, true);
-            const uint64_t size = isDir ? 0 : ((static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow);
-            const uint64_t mtime = PackFileTime(data.ftLastWriteTime);
-
-            std::wstring childRel = curRel.empty() ? std::wstring(name) : (curRel + L"\\" + std::wstring(name));
-            std::wstring foldedRel = FoldString(childRel);
-            out.push_back(WalkedSubtreeEntry{childRel, std::move(foldedRel), flags, size, mtime});
-
-            if (isDir && !isReparse)
-                queue.push_back(std::move(childRel));
-        } while (FindNextFileW(find.handle, &data));
-    }
 }
 
 void DirectoryIndex::IngestWalkedSubtree(const std::vector<WalkedSubtreeEntry>& entries)

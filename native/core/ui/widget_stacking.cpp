@@ -140,24 +140,15 @@ void ApplyTopmostFloor(const std::vector<HWND>& widgetHwnds, const WidgetStackPl
 {
     if (widgetHwnds.empty())
         return;
-    HWND resolvedAfter = ResolveTopmostFloorAfter(plan.topmostAnchors, topmostFloorHwnd);
-    if (resolvedAfter) {
-        for (HWND hw : widgetHwnds) {
-            bool ok = SetWindowPos(hw, resolvedAfter, 0, 0, 0, 0, kFlags) != FALSE;
-            if (ok && !(GetWindowLongPtrW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-                SetWindowPos(hw, HWND_TOPMOST, 0, 0, 0, 0, kFlags);
-                ok = SetWindowPos(hw, resolvedAfter, 0, 0, 0, 0, kFlags) != FALSE;
-            }
-            if (ok)
-                resolvedAfter = hw;
-            else
-                swpErr = GetLastError();
-        }
-        return;
-    }
-    HWND after = HWND_TOPMOST;
+    // Enter the topmost band explicitly before ordering relative to another window.
+    // A non-topmost widget inserted after the last topmost window can otherwise stay below the desktop.
+    HWND after = ResolveTopmostFloorAfter(plan.topmostAnchors, topmostFloorHwnd);
     for (HWND hw : widgetHwnds) {
-        if (!SetWindowPos(hw, after, 0, 0, 0, 0, kFlags))
+        if (!(GetWindowLongPtrW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST) && !SetWindowPos(hw, HWND_TOPMOST, 0, 0, 0, 0, kFlags)) {
+            swpErr = GetLastError();
+            continue;
+        }
+        if (after && (GetWindowLongPtrW(after, GWL_EXSTYLE) & WS_EX_TOPMOST) && !SetWindowPos(hw, after, 0, 0, 0, 0, kFlags))
             swpErr = GetLastError();
         after = hw;
     }
@@ -353,6 +344,7 @@ std::vector<StackWindow> CollectStackSnapshot(const std::vector<HWND>& widgetHwn
         sw.cls = WindowClassOf(h);
         sw.visible = IsWindowVisible(h) != FALSE;
         sw.sentinel = sentinelHwnd && h == sentinelHwnd;
+        sw.widget = std::ranges::find(widgetHwnds, h) != widgetHwnds.end();
         // Hidden windows too: a widget placed below a topmost one would become topmost.
         sw.topmost = (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
         if (sw.visible) {
@@ -373,7 +365,6 @@ std::vector<StackWindow> CollectStackSnapshot(const std::vector<HWND>& widgetHwn
             sw.hasTitle = InternalGetWindowText(h, title, 2) > 0;
             sw.hasDefView = (sw.cls == L"Progman" || sw.cls == L"WorkerW") && FindWindowExW(h, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
             sw.ours = pid == ownPid;
-            sw.widget = std::ranges::find(widgetHwnds, h) != widgetHwnds.end();
             GetWindowRect(h, &sw.rect);
         }
         windows.push_back(std::move(sw));

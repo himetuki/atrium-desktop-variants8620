@@ -320,17 +320,8 @@ void WatchGameProcess(std::uint32_t pid)
         g_app.gameWatchPid = pid;
         g_app.gameProcess = h;
     }
-    if (!ShouldAttemptGameWaitRegister(g_app.gameWatchPoll, g_app.gameWatchPid, g_app.gameProcess != nullptr, g_app.gameWait != nullptr, pid, now))
-        return;
-    if (!RegisterWaitForSingleObject(&g_app.gameWait, g_app.gameProcess, GameProcessExited, g_app.host, INFINITE, WT_EXECUTEONLYONCE)) {
-        g_app.gameWatchPoll.waitFailedPid = pid;
-        g_app.gameWatchPoll.lastWaitRetryAt = now;
-        Log(L"game-pause: RegisterWaitForSingleObject failed for pid %lu (err=%lu); retaining handle for polling", static_cast<unsigned long>(pid),
-            GetLastError());
-        return;
-    }
-    g_app.gameWatchPoll.waitFailedPid = 0;
-    g_app.gameWatchPoll.lastWaitRetryAt = 0;
+    if (!g_app.gameWait && !RegisterWaitForSingleObject(&g_app.gameWait, g_app.gameProcess, GameProcessExited, g_app.host, INFINITE, WT_EXECUTEONLYONCE))
+        Log(L"game-pause: RegisterWaitForSingleObject failed for pid %lu (err=%lu); polling on timer", static_cast<unsigned long>(pid), GetLastError());
 }
 
 std::vector<HWND> CollectTrackedWindows(const std::vector<TaskItem>* allTasks = nullptr)
@@ -546,27 +537,20 @@ void ApplyShellSettings(const Settings& s)
     const bool wantTrayHost = s.trayHost && g_app.shellReady;
     const bool wantHideTaskbar = s.bar && s.hideTaskbar && g_app.shellReady;
     const ShellTrayHostOrder trayOrder = PlanShellTrayHostOrder(wantTrayHost);
-    const bool hadActiveOrUnconfirmedHost = g_app.tray && (g_app.tray->Hosting() || !g_app.tray->HostingSynced(false));
-    TrayStopHandoffDecision handoff{};
-    if (trayOrder.stopBeforeChrome) {
+    // Atrium's own icon goes back to Explorer's tray once Atrium stops hosting it. A host that missed the
+    // stop steps back by itself when Explorer's taskbar comes first; the status timer sends the stop again.
+    const bool handOver = trayOrder.stopBeforeChrome && g_app.tray && g_app.tray->Hosting();
+    if (trayOrder.stopBeforeChrome)
         ApplyTrayHostSetting(g_app.tray.get(), false);
-        const bool traySyncedOff = !g_app.tray || g_app.tray->HostingSynced(false);
-        handoff = EvaluateTrayStopHandoff(g_app.trayStopHandoff, wantTrayHost, wantHideTaskbar, traySyncedOff, hadActiveOrUnconfirmedHost, GetTickCount64());
-        if (handoff.justTimedOut)
-            Log(L"tray host: timed out waiting for desktop agent stop; continuing low-frequency retries");
-    } else {
-        EvaluateTrayStopHandoff(g_app.trayStopHandoff, wantTrayHost, wantHideTaskbar, true, false, GetTickCount64());
-    }
     if (g_app.chrome) {
         g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
-        if (wantHideTaskbar || handoff.allowShowTaskbar)
-            g_app.chrome->SetTaskbarHidden(wantHideTaskbar);
+        g_app.chrome->SetTaskbarHidden(wantHideTaskbar);
         const bool hideBanners = s.bar && s.hideBanners && (s.notifyListener || s.notifyQQ) && g_app.listener && g_app.listener->AccessAllowed();
         g_app.chrome->SetBannersHidden(hideBanners);
         if ((s.bar && (s.hideTaskbar || hideBanners)) || s.trayHost)
             EnsureGuard(g_app.guard);
     }
-    if (g_app.host && handoff.refreshTrayIcon)
+    if (g_app.host && handOver)
         AddTrayIcon();
     if (trayOrder.startAfterChrome)
         ApplyTrayHostSetting(g_app.tray.get(), true);

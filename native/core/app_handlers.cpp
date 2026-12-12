@@ -36,6 +36,7 @@
 #include <appmodel.h>
 #include <dbt.h>
 #include <windowsx.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <cmath>
@@ -628,8 +629,7 @@ void HandleStatusTimer()
     }
     if (!g_app.gamePause.paused)
         UpdateStatus();
-    if (ShouldRetryTrayStopNow(g_app.trayStopHandoff, GetTickCount64()))
-        ApplyShellSettings(g_app.displaySettings);
+    ApplyTrayHostSetting(g_app.tray.get(), g_app.displaySettings.trayHost && g_app.shellReady); // one that failed is tried again
     if (g_app.chrome)
         g_app.chrome->Enforce();
     static ULONGLONG lastPruneAt = 0;
@@ -643,6 +643,14 @@ void HandleStatusTimer()
 
 bool HandleHostTimer(HWND h, WPARAM w)
 {
+    if (w == kCaptureResumeTimer) {
+        KillTimer(h, kCaptureResumeTimer);
+        if (g_app.bar && g_app.displaysReady) {
+            Log(L"core: refreshing capture after resume or unlock");
+            ForBars([](Bar& bar) { bar.RestartCapture(); });
+        }
+        return true;
+    }
     if (w == kReadyTimer)
         return TrySignalReadyEvent(h), true;
     if (w == kStatusTimer) {
@@ -746,6 +754,7 @@ void HandleEndSessionMessage(WPARAM w)
 
 void HandleDestroyMessage()
 {
+    WTSUnRegisterSessionNotification(g_app.host);
     g_app.openSettingsQueue.DetachAndClear();
     if (g_app.brightnessNotify)
         UnregisterPowerSettingNotification(g_app.brightnessNotify);
@@ -891,7 +900,7 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_ATRIUM_SETTINGS: ApplySettings(g_app.server->Current()); return true;
     case WM_ATRIUM_SERVER_READY: TrySignalReadyEvent(h); return true;
     case WM_ATRIUM_AGENT_DRAG_OVER: HandleAgentDragOverMessage(w); return true;
-    case WM_ATRIUM_AGENT_DRAG_LEAVE: HandleAgentDragLeaveMessage(w); return true;
+    case WM_ATRIUM_AGENT_DRAG_LEAVE: HandleAgentDragLeaveMessage(); return true;
     case WM_ATRIUM_AGENT_DROP_FILES: HandleAgentDropFilesMessage(l); return true;
     case WM_LISTENER_ACCESS: ApplyShellSettings(g_app.displaySettings); return true;
     case WM_GAME_WATCH: SyncGamePause(); return true;
@@ -905,8 +914,15 @@ bool HandleSystemAndLifecycleMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT
     result = 0;
     switch (m) {
     case WM_POWERBROADCAST:
+        if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND)
+            SetTimer(h, kCaptureResumeTimer, 1000, nullptr);
         HandlePowerBroadcast(w, l);
         result = TRUE;
+        return true;
+    case WM_WTSSESSION_CHANGE:
+        // DXGI may still have no outputs on the lock screen when the resume timer fires (#425).
+        if (w == WTS_SESSION_UNLOCK)
+            SetTimer(h, kCaptureResumeTimer, 1000, nullptr);
         return true;
     case WM_DEVICECHANGE:
         if (HandleDeviceBroadcast(w, l)) {

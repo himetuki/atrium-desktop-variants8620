@@ -31,10 +31,6 @@ namespace atrium {
 class MediaSessionWatcher;
 struct WidgetStackPlan;
 
-inline bool ShouldBlockWidgetSysCommand(WPARAM wp, bool shouldStayVisible) { return shouldStayVisible && (wp & 0xFFF0) == SC_MINIMIZE; }
-
-inline bool ShouldStripWidgetHideFlag(UINT flags, bool shouldStayVisible) { return shouldStayVisible && (flags & SWP_HIDEWINDOW) != 0; }
-
 struct WidgetLocationConfig {
     bool manual = false;
     std::wstring country;
@@ -183,7 +179,8 @@ private:
     bool UpdateCursor(const Widget& w, LPARAM lp, LRESULT& r) const;
     bool Message(Widget& w, UINT m, WPARAM wp, LPARAM lp, LRESULT& r);
     bool OnWindowPosChanging(Widget& w, WINDOWPOS* pos);
-    bool OnWindowPosChanged(Widget& w, const WINDOWPOS* pos);
+    void RequestRestack();
+    bool NeedsVisibilityRestore(const Widget& w) const;
     bool OnMouseWheel(Widget& w, WPARAM wp) const;
     bool OnMouseLeave(Widget& w) const;
     bool OnLButtonDown(Widget& w);

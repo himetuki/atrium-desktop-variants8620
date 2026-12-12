@@ -12,7 +12,6 @@ namespace {
 
 constexpr DWORD kPipeBufferBytes = 64u * 1024u;
 constexpr DWORD kPipeIoTimeoutMs = 15000;
-constexpr DWORD kPipeInitialReadTimeoutMs = 5000;
 constexpr DWORD kPipeMaxInstances = 16;
 
 struct ScopedWinHandle {
@@ -59,39 +58,6 @@ struct ImpersonatedClientInfo {
     std::wstring sidString;
 };
 
-std::wstring QueryTokenUserSidString(HANDLE token)
-{
-    DWORD needed = 0;
-    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
-    if (needed < sizeof(TOKEN_USER))
-        return {};
-    std::vector<uint8_t> buf(needed);
-    if (!GetTokenInformation(token, TokenUser, buf.data(), needed, &needed))
-        return {};
-    const auto* user = reinterpret_cast<const TOKEN_USER*>(buf.data());
-    LPWSTR sidRaw = nullptr;
-    if (user->User.Sid == nullptr || !ConvertSidToStringSidW(user->User.Sid, &sidRaw) || sidRaw == nullptr)
-        return {};
-    std::wstring sid(sidRaw);
-    LocalFree(sidRaw);
-    return sid;
-}
-
-std::wstring TryQueryPipeClientSidBeforeRead(HANDLE pipe)
-{
-    ULONG clientPid = 0;
-    if (!GetNamedPipeClientProcessId(pipe, &clientPid) || clientPid == 0)
-        return {};
-    const ScopedWinHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, clientPid));
-    if (!proc.Valid())
-        return {};
-    HANDLE rawToken = nullptr;
-    if (!OpenProcessToken(proc.handle, TOKEN_QUERY, &rawToken))
-        return {};
-    const ScopedWinHandle token(rawToken);
-    return QueryTokenUserSidString(token.handle);
-}
-
 ImpersonatedClientInfo QueryImpersonatedClientInfo()
 {
     ImpersonatedClientInfo info;
@@ -111,7 +77,19 @@ ImpersonatedClientInfo QueryImpersonatedClientInfo()
         }
     }
 
-    info.sidString = QueryTokenUserSidString(token.handle);
+    DWORD needed = 0;
+    GetTokenInformation(token.handle, TokenUser, nullptr, 0, &needed);
+    if (needed >= sizeof(TOKEN_USER)) {
+        std::vector<uint8_t> buf(needed);
+        if (GetTokenInformation(token.handle, TokenUser, buf.data(), needed, &needed)) {
+            const auto* user = reinterpret_cast<const TOKEN_USER*>(buf.data());
+            LPWSTR sidRaw = nullptr;
+            if (user->User.Sid != nullptr && ConvertSidToStringSidW(user->User.Sid, &sidRaw) && sidRaw != nullptr) {
+                info.sidString = sidRaw;
+                LocalFree(sidRaw);
+            }
+        }
+    }
     return info;
 }
 
@@ -258,32 +236,6 @@ QueryContext PipeServer::ResolveClientPrivacyContext(HANDLE pipe) const
     return ctx;
 }
 
-bool PipeServer::TryAcquireSidSlot(const std::wstring& sid) const
-{
-    if (sid.empty() || config_.maxConnectionsPerSid == 0)
-        return true;
-    std::lock_guard lock(sidMutex_);
-    size_t& active = activeBySid_[sid];
-    if (active >= config_.maxConnectionsPerSid)
-        return false;
-    ++active;
-    return true;
-}
-
-void PipeServer::ReleaseSidSlot(const std::wstring& sid) const
-{
-    if (sid.empty() || config_.maxConnectionsPerSid == 0)
-        return;
-    std::lock_guard lock(sidMutex_);
-    const auto it = activeBySid_.find(sid);
-    if (it == activeBySid_.end())
-        return;
-    if (it->second <= 1)
-        activeBySid_.erase(it);
-    else
-        --it->second;
-}
-
 bool PipeServer::HandleRequestMessage(HANDLE pipe, OVERLAPPED& ov, const std::vector<uint8_t>& raw, std::optional<QueryContext>& cachedPrivacyCtx,
                                       uint32_t& clientProtocol) const
 {
@@ -340,58 +292,15 @@ bool PipeServer::HandleRequestMessage(HANDLE pipe, OVERLAPPED& ov, const std::ve
 
 void PipeServer::ServeConnectedClient(HANDLE pipe, OVERLAPPED& ov) const
 {
-    struct SidSlotGuard {
-        const PipeServer& server;
-        std::wstring sid;
-        explicit SidSlotGuard(const PipeServer& s) : server(s) {}
-        SidSlotGuard(const SidSlotGuard&) = delete;
-        SidSlotGuard& operator=(const SidSlotGuard&) = delete;
-        ~SidSlotGuard() { server.ReleaseSidSlot(sid); }
-    } sidGuard(*this);
-
-    const std::wstring earlySid = TryQueryPipeClientSidBeforeRead(pipe);
-    if (!earlySid.empty()) {
-        if (!TryAcquireSidSlot(earlySid)) {
-            DisconnectNamedPipe(pipe);
-            return;
-        }
-        sidGuard.sid = earlySid;
-    }
-
     std::vector<uint8_t> raw;
     std::optional<QueryContext> cachedPrivacyCtx;
     uint32_t clientProtocol = kProtocolVersionV1;
-    const ULONGLONG sessionStartTick = GetTickCount64();
     const DWORD idleTimeout = config_.idleTimeoutMs > 0 ? config_.idleTimeoutMs : kPipeIoTimeoutMs;
 
     while (WaitForSingleObject(stopEvent_, 0) == WAIT_TIMEOUT) {
-        DWORD readTimeout = cachedPrivacyCtx.has_value() ? idleTimeout : std::min(idleTimeout, kPipeInitialReadTimeoutMs);
-        if (config_.maxSessionDurationMs > 0) {
-            const ULONGLONG elapsed = GetTickCount64() - sessionStartTick;
-            if (elapsed >= config_.maxSessionDurationMs)
-                break;
-            const DWORD remainingSession = static_cast<DWORD>(config_.maxSessionDurationMs - elapsed);
-            readTimeout = std::min(readTimeout, remainingSession);
-        }
-
         DWORD err = ERROR_SUCCESS;
-        if (!ReceivePipeMessage(pipe, ov, stopEvent_, readTimeout, raw, &err))
+        if (!ReceivePipeMessage(pipe, ov, stopEvent_, idleTimeout, raw, &err))
             break;
-
-        if (!cachedPrivacyCtx.has_value()) {
-            cachedPrivacyCtx = ResolveClientPrivacyContext(pipe);
-            if (sidGuard.sid.empty()) {
-                const std::wstring slotKey = !cachedPrivacyCtx->clientSid.empty() ?
-                                                 cachedPrivacyCtx->clientSid :
-                                                 (config_.useProductionSecurity ? std::wstring(L"<unknown>") : std::wstring());
-                if (!slotKey.empty()) {
-                    if (!TryAcquireSidSlot(slotKey))
-                        break;
-                    sidGuard.sid = slotKey;
-                }
-            }
-        }
-
         if (!HandleRequestMessage(pipe, ov, raw, cachedPrivacyCtx, clientProtocol))
             break;
     }

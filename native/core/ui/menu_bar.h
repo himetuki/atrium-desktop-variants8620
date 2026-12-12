@@ -18,18 +18,15 @@
 #include "shell/displays.h"
 #include "shell/weather.h"
 #include "status.h"
+#include "ui/menu_bar_appbar.h"
 #include "ui/surface.h"
 
 #include <windows.h>
 
 #include <algorithm>
-#include <atomic>
-#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
-#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -57,23 +54,6 @@ inline bool MenuBarShowsIme(bool menuBarOn, const std::vector<std::wstring>& ite
 inline bool ShouldEnableImeWatcher(bool barOn, bool imeStatus, bool menuBarOn, const std::vector<std::wstring>& menuBarItems)
 {
     return (barOn && imeStatus) || MenuBarShowsIme(menuBarOn, menuBarItems);
-}
-
-enum class MenuBarPosChangedAction { Ignore, RemoveAppBar, RePlace };
-
-// #373-3 / #384: a disabled MenuBar never places or reserves workarea on ABN_POSCHANGED;
-// even if local appBar_ desynced, Explorer sending ABN_POSCHANGED means it still holds surface_.Hwnd().
-inline MenuBarPosChangedAction DecideMenuBarPosChanged(bool on, bool appBarRegistered)
-{
-    (void)appBarRegistered;
-    return on ? MenuBarPosChangedAction::RePlace : MenuBarPosChangedAction::RemoveAppBar;
-}
-
-inline bool ConfirmMenuBarAppBarRemoval(bool delivered, UINT_PTR out, HWND currentTray, DWORD currentPid, HWND regTray, DWORD regPid)
-{
-    if (delivered && out != 0)
-        return true;
-    return currentTray != nullptr && currentPid != 0 && ((regTray != nullptr && currentTray != regTray) || (regPid != 0 && currentPid != regPid));
 }
 
 // Pure display selection for the menu bar (follows dockDisplayMode; primary first when multiple).
@@ -209,9 +189,7 @@ private:
     void UpdateSources(); // the weather and the radios are read while their entries show
     void WeatherChanged(); // a new reading from the weather source
     void StopRadios();
-    void LoadAppIcons(); // the kept apps' icons, read on a worker
-    void RunIconWorker();
-    void StopIconThread();
+    void LoadAppIcons(); // the kept apps' icons, read on the thread pool
     void ForgetAppBitmaps();
     void PruneSlotBitmaps();
     int ItemAt(POINT px) const;
@@ -242,14 +220,7 @@ private:
     bool systemLight_ = true;                  // Windows' theme, for MenuBarStyle::System
     MenuBarStyle Look() const { return style_ != MenuBarStyle::System ? style_ : systemLight_ ? MenuBarStyle::Light : MenuBarStyle::Dark; }
     std::vector<std::wstring> shownItems_;
-    static constexpr int kMaxRemoveRetries = 10;
-    bool appBar_ = false;
-    bool appBarNeedsReRegister_ = false;
-    bool appBarRemovePending_ = false;
-    bool appBarEverAttempted_ = false;
-    int appBarRemoveRetries_ = 0;
-    HWND appBarShellTray_ = nullptr;
-    DWORD appBarShellPid_ = 0;
+    AppBarStrip appBar_;
     RECT rect_{};    // screen px
     HMONITOR monitor_ = nullptr;
     float scale_ = 1;
@@ -279,21 +250,7 @@ private:
     std::vector<AppSlot> appSlots_;   // expanded slots (N instances -> N slots)
     std::vector<SlotBitmapCache> slotBitmapCache_;
     size_t cachedAppBitmapCount_ = 0;
-    struct IconRequest {
-        unsigned gen = 0;
-        HWND hwnd = nullptr;
-        int px = 16;
-        std::vector<std::wstring> names;
-    };
     unsigned iconGen_ = 0; // a new list of apps: icons read anew
-    std::atomic<unsigned> iconTargetGen_{0};
-    std::mutex iconMutex_;
-    std::condition_variable iconCv_;
-    bool iconShutdown_ = false;
-    std::optional<IconRequest> iconReq_;
-    unsigned pendingIconGen_ = 0;
-    std::vector<IconImage> pendingIcons_;
-    std::thread iconThread_;
     std::unique_ptr<Surface> tooltip_;
     std::wstring hoverTipText_;
     D2D1_SIZE_F hoverTipSize_{};

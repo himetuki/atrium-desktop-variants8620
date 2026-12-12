@@ -233,6 +233,18 @@ TEST(CapturePolicyTest, ElsewhereMonitorCaptureBlackEscalation)
     EXPECT_FALSE(policy.ShouldProbeDuplication(true, false, false, kMonA, 1, 100000)) << "Elsewhere MonitorCapture still suppresses Duplication probes";
 }
 
+TEST(CapturePolicyTest, UnlockRetriesDuplicationOnUnchangedMonitor)
+{
+    CapturePolicy policy;
+    policy.BeginSession(42, 1);
+    policy.OnDuplicationUnavailable(1000, CapturePolicy::DuplicationFailure::Transient, 42, 1);
+    policy.BeginSession(42, 1);
+    EXPECT_EQ(policy.ChooseInitialSource(false, 2000), CapturePolicy::InitialSource::MonitorCapture);
+    policy.BeginSession(42, 2);
+    EXPECT_EQ(policy.ChooseInitialSource(false, 2000), CapturePolicy::InitialSource::Duplication);
+    EXPECT_EQ(policy.ChooseInitialSource(true, 2000), CapturePolicy::InitialSource::Wallpaper);
+}
+
 TEST(CapturePolicyTest, TransientBackoffProgression)
 {
     constexpr uintptr_t kMonA = 0x1001;

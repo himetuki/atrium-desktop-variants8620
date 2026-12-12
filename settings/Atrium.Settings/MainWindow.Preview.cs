@@ -575,7 +575,7 @@ public sealed partial class MainWindow
 
     private void ShowWidgetMap()
     {
-        if (!_windowLoaded || _updatesClosed) return;
+        if (!_windowLoaded || _session.Closed) return;
         if (_widgetWatcher == null && Directory.Exists(Path.GetDirectoryName(WidgetsPath)))
         {
             // The core rewrites the file when a widget is moved, resized, added or removed.
@@ -585,11 +585,11 @@ public sealed partial class MainWindow
                 EnableRaisingEvents = true,
             };
             void OnChanged(object _1, FileSystemEventArgs _2) =>
-                DispatcherQueue.TryEnqueue(() => { if (!_updatesClosed && WidgetMapShown) ShowWidgetMap(); });
+                DispatcherQueue.TryEnqueue(() => { if (!_session.Closed && WidgetMapShown) ShowWidgetMap(); });
             _widgetWatcher.Changed += OnChanged;
             _widgetWatcher.Created += OnChanged;
             _widgetWatcher.Renamed += (_, _) =>
-                DispatcherQueue.TryEnqueue(() => { if (!_updatesClosed && WidgetMapShown) ShowWidgetMap(); });
+                DispatcherQueue.TryEnqueue(() => { if (!_session.Closed && WidgetMapShown) ShowWidgetMap(); });
         }
 
         // Match the selected desktop's grid, including mixed scaling.
@@ -676,12 +676,12 @@ public sealed partial class MainWindow
 
     private void ScheduleWidgetMapRetry()
     {
-        if (_widgetRetryPending || _updatesClosed) return;
+        if (_widgetRetryPending || _session.Closed) return;
         _widgetRetryPending = true;
         _ = Task.Delay(80).ContinueWith(_ => DispatcherQueue.TryEnqueue(() =>
         {
             _widgetRetryPending = false;
-            if (!_updatesClosed && WidgetMapShown) ShowWidgetMap();
+            if (!_session.Closed && WidgetMapShown) ShowWidgetMap();
         }), TaskScheduler.Default);
     }
 

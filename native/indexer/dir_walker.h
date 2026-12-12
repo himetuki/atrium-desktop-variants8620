@@ -44,9 +44,6 @@ public:
     // Walks rootPath recursively (skipping reparse-point directories) and populates the internal VolumeStore.
     bool WalkFull(std::wstring_view rootPath, const DirWalkOptions& options = {});
 
-    // Collects subtree entries from disk without touching VolumeStore or holding any lock.
-    static void CollectSubtreeFromDisk(std::wstring_view rootPath, std::wstring_view startRelDir, HANDLE stopEvent, std::vector<WalkedSubtreeEntry>& out);
-
     // Inserts pre-walked subtree entries into this DirectoryIndex (caller holds exclusive storeMutex).
     void IngestWalkedSubtree(const std::vector<WalkedSubtreeEntry>& entries);
 

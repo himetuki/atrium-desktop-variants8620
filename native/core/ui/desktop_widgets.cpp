@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -71,25 +70,7 @@ std::vector<std::wstring> ReadDropPaths(IDataObject* data)
     return paths;
 }
 
-struct WidgetShadowCache {
-    winrt::com_ptr<ID2D1Device> device;
-    winrt::com_ptr<ID2D1CommandList> shadow;
-    float w = 0, h = 0, scale = 0;
-};
-
-std::unordered_map<const void*, WidgetShadowCache>& ShadowCaches()
-{
-    static std::unordered_map<const void*, WidgetShadowCache> cache;
-    return cache;
-}
-
-std::unordered_map<const void*, std::unordered_set<std::wstring>>& ShelfKeyCaches()
-{
-    static std::unordered_map<const void*, std::unordered_set<std::wstring>> cache;
-    return cache;
-}
-
-void PruneWidgetShelfKeys(const void* widgetPtr, Surface& surface, WidgetKind kind, const WidgetContent& content, const WidgetWorld& world)
+void PruneWidgetShelfKeys(std::unordered_set<std::wstring>& prev, Surface& surface, WidgetKind kind, const WidgetContent& content, const WidgetWorld& world)
 {
     std::unordered_set<std::wstring> live;
     if (world.shelf) {
@@ -99,7 +80,6 @@ void PruneWidgetShelfKeys(const void* widgetPtr, Surface& surface, WidgetKind ki
                 live.insert(L"shelf|" + it.path + L"|" + std::to_wstring(it.modified) + L"|" + std::to_wstring(it.icon->width));
         }
     }
-    auto& prev = ShelfKeyCaches()[widgetPtr];
     for (const std::wstring& k : prev)
         if (!live.contains(k))
             surface.ForgetImage(k);
@@ -193,7 +173,7 @@ void DesktopWidgets::SetMaterial(WidgetMaterial material)
     material_ = material;
     for (auto& w : widgets_) {
         if (material_ != WidgetMaterial::Color)
-            ShadowCaches().erase(w.get());
+            w->shadow = {};
         if (w->surface) {
             w->surface->SetGlassless(material_ == WidgetMaterial::Color);
             w->surface->Invalidate();
@@ -429,8 +409,6 @@ void DesktopWidgets::Clear()
     DestroyEditHost();
     ClearAddTarget();
     for (auto& w : widgets_) {
-        ShadowCaches().erase(w.get());
-        ShelfKeyCaches().erase(w.get());
         DetachDropTarget(*w);
         if (w->surface)
             w->surface->Hide(false);
@@ -487,7 +465,7 @@ void DesktopWidgets::Place(Widget& w, bool glide)
         if (w.content.editing)
             EndEdit(w, false);
         w.glideMs = 0;
-        ShadowCaches().erase(&w);
+        w.shadow = {};
         if (w.surface && w.surface->Visible())
             w.surface->Hide(false);
         return;
@@ -640,8 +618,6 @@ void DesktopWidgets::RemoveNow(Widget& w)
         editingWidget_ = nullptr;
     std::unique_ptr<Widget> gone = std::move(*it);
     widgets_.erase(it);
-    ShadowCaches().erase(gone.get());
-    ShelfKeyCaches().erase(gone.get());
     DetachDropTarget(*gone);
     if (gone->surface)
         gone->surface->Hide(false);
@@ -752,7 +728,7 @@ void DesktopWidgets::Restack()
     RECT unionRect{};
     bool haveRect = false;
     for (auto& w : widgets_) {
-        if (!w->surface || !w->surface->Visible())
+        if (!ShouldStayVisible(*w))
             continue;
         hwnds.push_back(w->surface->Hwnd());
         if (const WidgetDisplay* d = FindDisplay(w->display)) {
@@ -791,6 +767,11 @@ void DesktopWidgets::Restack()
     DWORD swpErr = 0;
     bool restoredVisibility = false;
     ApplyWidgetZOrder(hwnds, plan, topmostFloor_, swpErr, &restoredVisibility);
+    if (restoredVisibility) {
+        for (auto& w : widgets_)
+            if (ShouldStayVisible(*w))
+                w->surface->Invalidate();
+    }
     if (transition || plan.showDesktop || swpErr != 0 || restoredVisibility)
         LogRestackAnomaly(plan, fg, swpErr, transition, restoredVisibility);
     if (!plan.desktopRaised && !plan.sentinelAtBottom)
@@ -834,7 +815,8 @@ void DesktopWidgets::OnHostTimer(WPARAM timerId)
     switch (timerId) {
     case kTickTimer: Tick(); break;
     case kSafetyTimer:
-        if (std::exchange(safetyDirty_, false) || wasShowDesktop_)
+        if (std::exchange(safetyDirty_, false) || wasShowDesktop_ ||
+            std::ranges::any_of(widgets_, [this](const auto& w) { return NeedsVisibilityRestore(*w); }))
             Restack();
         break;
     case kRestackFollowupTimer:
@@ -1065,7 +1047,7 @@ void DesktopWidgets::PaintShadow(Widget& w, Canvas& c, D2D1_RECT_F face)
     winrt::com_ptr<ID2D1Device> dev;
     d2d->GetDevice(dev.put());
     const float fw = face.right - face.left, fh = face.bottom - face.top;
-    auto& entry = ShadowCaches()[&w];
+    auto& entry = w.shadow;
     if (!entry.shadow || entry.device.get() != dev.get() || entry.w != fw || entry.h != fh || entry.scale != c.scale) {
         entry = {};
         winrt::com_ptr<ID2D1CommandList> shadow;
@@ -1150,7 +1132,7 @@ void DesktopWidgets::Paint(Widget& w, Canvas& c)
         StepBars(w, c);
     const float scrollTo = w.content.scroll;
     if (w.kind == WidgetKind::DeskFiles || w.kind == WidgetKind::DeskApps) {
-        PruneWidgetShelfKeys(&w, *w.surface, w.kind, w.content, world_);
+        PruneWidgetShelfKeys(w.shelfKeys, *w.surface, w.kind, w.content, world_);
         w.content.scroll = GlideScroll(w, c);
     }
     PaintWidget(c, w.kind, w.size, material_, w.content, world_, w.hits);

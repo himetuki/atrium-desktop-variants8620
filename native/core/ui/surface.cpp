@@ -420,7 +420,7 @@ bool Surface::HandleFrameMessage(UINT m, WPARAM w)
         }
         return true;
     case WM_GLASS_READY:
-        if (AcceptGlassReadyMessage(glassReady_, visible_, hiding_, unsigned(w), glassShown_)) {
+        if (!glassReady_ && (visible_ || hiding_) && w != 0 && unsigned(w) == glassShown_) {
             glassReady_ = true;
             KillTimer(hwnd_, kGlassWaitTimer);
             if (visible_) {
@@ -582,6 +582,12 @@ void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop, bool raiseT
         failedFrames_ = 0;
         firstPaint_ = !wasHiding;
         StartGlassWait();
+        // Win10 WGC can replace a reused popup with a black rectangle after SW_HIDE.
+        // Re-arm exclusion while the HWND is still hidden, before its next frame.
+        if (!wasHiding && !private_ && !g_capturable && !g_captureVisible && !IsWindowVisible(hwnd_)) {
+            SetWindowDisplayAffinity(hwnd_, WDA_NONE);
+            ApplyCaptureExclusion();
+        }
         ShowWindow(hwnd_, activate && activatable_ ? SW_SHOW : SW_SHOWNOACTIVATE);
         if (!wasVisible)
             ApplyCaptureExclusion();
@@ -813,7 +819,7 @@ void Surface::RecoverDevice()
 
 void Surface::SetupCanvasInk(Canvas& c)
 {
-    c.panel = ShouldUsePlainPanel(g_host != nullptr, glassReady_, c.now, shownMs_, kGlassWaitMs);
+    c.panel = !g_host || (!glassReady_ && (c.now - shownMs_) > kGlassWaitMs);
     if (c.panel) {
         c.theme = Theme::Panel();
         c.inkDark = c.theme.light ? 1.f : 0.f;

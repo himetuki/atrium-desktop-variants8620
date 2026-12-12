@@ -206,16 +206,10 @@ private:
             factory.copy_from(f);
         }
     } statusGeo_;
-    static constexpr size_t kMaxFormatCount = 64;
-    struct CachedFormat {
-        winrt::com_ptr<IDWriteTextFormat> format;
-        uint64_t lastUsed = 0;
-    };
     std::map<std::wstring, Motion> motion_;
     std::map<uint64_t, winrt::com_ptr<ID2D1Bitmap1>> bitmaps_;
     std::vector<uint64_t> usedBitmaps_; // scratch storage for one DrawContent
-    std::map<std::tuple<int, int, std::wstring>, CachedFormat> formats_;
-    uint64_t formatUseSeq_ = 0;
+    std::map<std::tuple<int, int, std::wstring>, winrt::com_ptr<IDWriteTextFormat>> formats_;
     RoundStrokeCache roundStroke_;
     WifiGlyphCache wifiGlyphs_;
     uint64_t lastSceneGen_ = 0;

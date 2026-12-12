@@ -103,8 +103,8 @@ private:
     bool AttachAndExtractKeys(DWORD pid);
     bool RefreshContacts(ULONGLONG nowTick, bool force);
     bool RefreshSessions(std::vector<std::pair<std::wstring, WeChatRow>>& outRows);
-    template<typename ReaderFn> bool TryQuerySnapshot(const std::wstring& path, const DbKey& dbKey, bool includeWal, bool runQuickCheck,
-                                                      WeChatFileStamp& outDbStamp, WeChatFileStamp& outWalStamp, ReaderFn&& reader) const;
+    template<typename ReaderFn> bool TryQuerySnapshot(const std::wstring& path, const DbKey& dbKey, bool includeWal, WeChatFileStamp& outDbStamp,
+                                                      WeChatFileStamp& outWalStamp, ReaderFn&& reader) const;
     bool DecryptDbSnapshot(const std::wstring& path, const DbKey& dbKey, bool includeWal, std::vector<uint8_t>& outPlain, WeChatFileStamp& outDbStamp,
                            WeChatFileStamp& outWalStamp) const;
 
@@ -112,7 +112,6 @@ private:
     bool mainProcessChecked_ = false;
     bool isMainProcess_ = false;
     bool attached_ = false;
-    size_t keyExtractFailCount_ = 0;
     size_t sessionQueryFailCount_ = 0;
     ULONGLONG nextRetryTick_ = 0;
     ULONGLONG lastContactRefreshTick_ = 0;

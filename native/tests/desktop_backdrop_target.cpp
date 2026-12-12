@@ -13,20 +13,6 @@ namespace {
 
 HWND FakeHwnd(uintptr_t v) { return reinterpret_cast<HWND>(v); }
 
-struct EventHandle {
-    HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-
-    EventHandle() = default;
-    ~EventHandle()
-    {
-        if (handle != nullptr)
-            CloseHandle(handle);
-    }
-
-    EventHandle(const EventHandle&) = delete;
-    EventHandle& operator=(const EventHandle&) = delete;
-};
-
 DesktopHostCandidate MakeProgman(uintptr_t id, bool hasDefView)
 {
     return DesktopHostCandidate{
@@ -133,26 +119,6 @@ TEST(DesktopBackdropTargetTest, SkipFailedWorkerAndMissingDesktop)
 
     const DesktopBackdropTarget empty = SelectDesktopBackdropTarget({});
     EXPECT_TRUE(empty.hwnd == nullptr && empty.isProgman) << "empty candidate list returns null target";
-}
-
-TEST(DesktopBackdropTargetTest, BoundedAsyncRetirementBudget)
-{
-    // Allocation failure prevents starting a session that would lack a guaranteed async retirement slot.
-    auto failSlot = atrium::AsyncWorkSlot::Create([](PTP_WORK_CALLBACK, PVOID) -> PTP_WORK { return nullptr; });
-    EXPECT_FALSE(failSlot) << "failed preallocated work creation must abort cleanly without leaking";
-
-    EventHandle releaseEvent;
-    ASSERT_NE(releaseEvent.handle, nullptr) << "create release event";
-    auto slot = atrium::AsyncWorkSlot::Create();
-    ASSERT_TRUE(slot != nullptr && slot->DoneEvent() != nullptr) << "preallocate async retirement slot";
-    slot->Retire([h = releaseEvent.handle] { WaitForSingleObject(h, 5000); });
-    const ULONGLONG t0 = GetTickCount64();
-    const bool completedInBudget = atrium::WaitBoundedHandles({slot->DoneEvent()}, 250);
-    const ULONGLONG elapsed = GetTickCount64() - t0;
-    SetEvent(releaseEvent.handle);
-    const bool completedAfterRelease = atrium::WaitBoundedHandles({slot->DoneEvent()}, 2000);
-    EXPECT_TRUE(!completedInBudget && elapsed < 1000 && completedAfterRelease && slot->Finished())
-        << "stalled async close must time out within 250ms budget without blocking caller";
 }
 
 TEST(DesktopBackdropTargetTest, RetryBackoffCurve)

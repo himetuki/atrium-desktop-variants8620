@@ -60,29 +60,6 @@ inline uint64_t ParseInstanceGenerationText(const std::wstring& text)
     return (errno == 0 && end != text.c_str() && *end == L'\0') ? static_cast<uint64_t>(val) : 0;
 }
 
-inline std::wstring GenerateAgentSpawnNonce()
-{
-    static constexpr wchar_t kHex[] = L"0123456789abcdef";
-    std::array<uint8_t, 16> bytes{};
-    GUID g{};
-    if (SUCCEEDED(CoCreateGuid(&g))) {
-        std::memcpy(bytes.data(), &g, bytes.size());
-    } else {
-        static std::atomic<uint64_t> fallbackCounter{1};
-        const uint64_t hi = GetTickCount64() ^ (static_cast<uint64_t>(GetCurrentProcessId()) << 32);
-        const uint64_t lo = fallbackCounter.fetch_add(1, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ULL;
-        std::memcpy(bytes.data(), &hi, 8);
-        std::memcpy(bytes.data() + 8, &lo, 8);
-    }
-    std::wstring out;
-    out.reserve(32);
-    for (uint8_t b : bytes) {
-        out.push_back(kHex[(b >> 4) & 0xF]);
-        out.push_back(kHex[b & 0xF]);
-    }
-    return out;
-}
-
 struct AgentBarRect {
     uint64_t id = 0;
     RECT rect{};
@@ -127,7 +104,6 @@ enum class AgentCommandType { Ping, SetTrayHosting, SetTrayPlaces, TraySend, Tra
 
 struct AgentCommandMessage {
     AgentCommandType type = AgentCommandType::Ping;
-    uint64_t opId = 0;
     bool hosting = false;
     RECT anchor{};
     std::wstring key;
@@ -144,14 +120,12 @@ struct AgentCommandReply {
     HostSendStatus sendStatus = HostSendStatus::NotSent;
     bool higherIntegrity = false;
     std::wstring error;
-    std::wstring nonce;
 };
 
 enum class AgentEventType { TraySnapshot, TrayYield, DragOver, DragLeave, Drop };
 
 struct AgentEventMessage {
     AgentEventType type = AgentEventType::TraySnapshot;
-    uint64_t opId = 0;
     AgentTraySnapshot snapshot;
     bool yielded = false;
     TrayHostYieldReason yieldReason = TrayHostYieldReason::None;
@@ -268,36 +242,6 @@ struct AgentPeerIdentity {
     bool valid = false;
 };
 
-class RecentOpTracker {
-public:
-    static constexpr size_t kMaxSeenOps = 64;
-
-    bool MarkSeenIfNew(uint64_t opId)
-    {
-        if (opId == 0)
-            return true;
-        if (seen_.contains(opId))
-            return false;
-        if (order_.size() >= kMaxSeenOps) {
-            seen_.erase(order_.front());
-            order_.pop_front();
-        }
-        order_.push_back(opId);
-        seen_.insert(opId);
-        return true;
-    }
-
-    void Clear()
-    {
-        order_.clear();
-        seen_.clear();
-    }
-
-private:
-    std::deque<uint64_t> order_;
-    std::unordered_set<uint64_t> seen_;
-};
-
 class RateLimitedLogGate {
 public:
     explicit RateLimitedLogGate(ULONGLONG intervalMs = 5000) : intervalMs_(intervalMs) {}
@@ -335,20 +279,6 @@ inline HostIcon ConvertDtoToHostIcon(const AgentTrayIconDto& dto, const std::sha
     else if (dto.imageVersion != 0)
         icon.image = cachedImage;
     return icon;
-}
-
-inline FILETIME ComputeSpawnFloor()
-{
-    FILETIME spawnFloor{};
-    GetSystemTimeAsFileTime(&spawnFloor);
-    ULARGE_INTEGER floorTicks{};
-    floorTicks.LowPart = spawnFloor.dwLowDateTime;
-    floorTicks.HighPart = spawnFloor.dwHighDateTime;
-    constexpr ULONGLONG kSpawnFloorSlack100Ns = 1'000'000ULL;
-    floorTicks.QuadPart = (floorTicks.QuadPart > kSpawnFloorSlack100Ns) ? (floorTicks.QuadPart - kSpawnFloorSlack100Ns) : 0;
-    spawnFloor.dwLowDateTime = floorTicks.LowPart;
-    spawnFloor.dwHighDateTime = floorTicks.HighPart;
-    return spawnFloor;
 }
 
 class TraySnapshotAckState {
@@ -429,52 +359,6 @@ inline AgentTrayIconDto BuildAgentTrayIconDto(const HostIcon& src, ULONGLONG now
     return dto;
 }
 
-inline size_t CountAgentSnapshotBitmaps(const AgentTraySnapshot& snapshot)
-{
-    return static_cast<size_t>(std::ranges::count_if(snapshot.icons, [](const AgentTrayIconDto& ic) { return !ic.pixels.empty(); }));
-}
-
-inline size_t ShedAgentSnapshotBitmaps(AgentTraySnapshot& snapshot, size_t excess, size_t& pixCount, bool& deferredBitmapOut)
-{
-    size_t shed = 0;
-    for (AgentTrayIconDto& icon : std::views::reverse(snapshot.icons)) {
-        if (shed >= excess || pixCount <= 1)
-            break;
-        if (icon.pixels.empty())
-            continue;
-        shed += ((icon.pixels.size() + 2) / 3) * 4;
-        icon.width = 0, icon.height = 0, icon.pixels.clear();
-        deferredBitmapOut = true, --pixCount;
-    }
-    return shed;
-}
-
-inline bool TrimOneAgentSnapshotMetadata(AgentTraySnapshot& snapshot, size_t pixCount, bool& deferredBitmapOut)
-{
-    for (auto field : {&AgentTrayIconDto::tip, &AgentTrayIconDto::exe, &AgentTrayIconDto::packageFamily}) {
-        for (AgentTrayIconDto& icon : std::views::reverse(snapshot.icons)) {
-            if (auto& value = icon.*field; !value.empty()) {
-                value.clear();
-                if (pixCount > 0)
-                    deferredBitmapOut = true;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-inline void StripLastAgentSnapshotBitmap(AgentTraySnapshot& snapshot, bool& deferredBitmapOut)
-{
-    for (AgentTrayIconDto& icon : std::views::reverse(snapshot.icons)) {
-        if (!icon.pixels.empty()) {
-            icon.width = 0, icon.height = 0, icon.pixels.clear();
-            deferredBitmapOut = true;
-            return;
-        }
-    }
-}
-
 inline AgentEventMessage BuildAgentTraySnapshotEvent(const std::vector<HostIcon>& icons, bool yielded, TrayHostYieldReason yieldReason, ULONGLONG nowMs,
                                                      uint64_t evtSession, size_t rawPixelBudget, TraySnapshotAckState& ackState, bool& deferredBitmapOut,
                                                      size_t maxMessageBytes = kMaxAgentMessageBytes, std::string* serializedOut = nullptr)
@@ -490,19 +374,17 @@ inline AgentEventMessage BuildAgentTraySnapshotEvent(const std::vector<HostIcon>
         if (!src.key.empty() && src.key.size() <= kMaxAgentPathLength)
             msg.snapshot.icons.push_back(BuildAgentTrayIconDto(src, nowMs, evtSession, rawPixelBudget, pixelBudgetUsed, ackState, deferredBitmapOut));
     }
+    // Over the size limit despite the pixel budget: the last pictures wait for the next snapshot, then the last icons.
     std::string payload = SerializeAgentEvent(msg);
-    for (; payload.size() > maxMessageBytes; payload = SerializeAgentEvent(msg)) {
-        size_t pixCount = CountAgentSnapshotBitmaps(msg.snapshot);
-        if (pixCount > 1 && ShedAgentSnapshotBitmaps(msg.snapshot, payload.size() - maxMessageBytes, pixCount, deferredBitmapOut) > 0)
-            continue;
-        if (TrimOneAgentSnapshotMetadata(msg.snapshot, pixCount, deferredBitmapOut))
-            continue;
-        if (pixCount > 0)
-            StripLastAgentSnapshotBitmap(msg.snapshot, deferredBitmapOut);
-        else if (!msg.snapshot.icons.empty())
+    for (; payload.size() > maxMessageBytes && !msg.snapshot.icons.empty(); payload = SerializeAgentEvent(msg)) {
+        const auto withPixels =
+            std::ranges::find_if(std::views::reverse(msg.snapshot.icons), [](const AgentTrayIconDto& icon) { return !icon.pixels.empty(); });
+        if (withPixels != std::views::reverse(msg.snapshot.icons).end()) {
+            withPixels->width = 0, withPixels->height = 0, withPixels->pixels.clear();
+            deferredBitmapOut = true;
+        } else {
             msg.snapshot.icons.pop_back();
-        else
-            break;
+        }
     }
     if (serializedOut)
         *serializedOut = std::move(payload);
@@ -513,15 +395,6 @@ HANDLE CreateSameUserNamedPipeServer(const std::wstring& pipeName, DWORD bufferS
 bool VerifyNamedPipeClientSameUser(HANDLE pipe);
 bool VerifyNamedPipePeerProcess(HANDLE pipe, bool isServerSide, const std::wstring& expectedImagePath, bool requireNonElevated, AgentPeerIdentity& out,
                                 winrt::handle* procOut = nullptr);
-inline bool VerifyLaunchedProcessMatchesPeer(HANDLE launchedProc, const AgentPeerIdentity& peer)
-{
-    if (!launchedProc || launchedProc == INVALID_HANDLE_VALUE || !peer.valid || peer.pid == 0)
-        return false;
-    const DWORD launchedPid = GetProcessId(launchedProc);
-    FILETIME creation{}, exitTime{}, kernelTime{}, userTime{};
-    return launchedPid != 0 && peer.pid == launchedPid && GetProcessTimes(launchedProc, &creation, &exitTime, &kernelTime, &userTime) &&
-           CompareFileTime(&peer.creationTime, &creation) == 0;
-}
 bool ConnectNamedPipeOverlapped(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent);
 bool ReadPipeMessageTimed(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent, DWORD timeoutMs, std::string& messageOut, bool& disconnectedOut,
                           DWORD* lastErrorOut = nullptr);

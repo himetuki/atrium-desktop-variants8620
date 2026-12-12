@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <numbers>
 #include <set>
 
@@ -321,28 +320,19 @@ IDWriteTextFormat* BarPainter::Format(float px, DWRITE_FONT_WEIGHT weight, const
     if (!dwrite_)
         return nullptr;
     const auto key = std::make_tuple(int(std::lround(px * 4)), int(weight), std::wstring(family ? family : L""));
-    if (const auto it = formats_.find(key); it != formats_.end() && it->second.format) {
-        it->second.lastUsed = ++formatUseSeq_;
-        return it->second.format.get();
+    auto& f = formats_[key];
+    if (!f) {
+        if (family)
+            dwrite_->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"", f.put());
+        else
+            UiTextFormat(dwrite_.get(), px, weight, f.put());
+        if (f) {
+            f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
     }
-    winrt::com_ptr<IDWriteTextFormat> f;
-    if (family)
-        dwrite_->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"", f.put());
-    else
-        UiTextFormat(dwrite_.get(), px, weight, f.put());
-    if (!f)
-        return nullptr;
-    f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    if (formats_.size() >= kMaxFormatCount) {
-        const auto victim = std::ranges::min_element(formats_, [](const auto& a, const auto& b) { return a.second.lastUsed < b.second.lastUsed; });
-        if (victim != formats_.end())
-            formats_.erase(victim);
-    }
-    auto* raw = f.get();
-    formats_.emplace(key, CachedFormat{std::move(f), ++formatUseSeq_});
-    return raw;
+    return f.get();
 }
 
 ID2D1Bitmap1* BarPainter::BitmapFor(ID2D1DeviceContext2* d2d, const SceneItem& item)
@@ -350,21 +340,16 @@ ID2D1Bitmap1* BarPainter::BitmapFor(ID2D1DeviceContext2* d2d, const SceneItem& i
     if (!item.image || item.image->Empty())
         return nullptr;
     const IconImage& img = *item.image;
-    if (img.width <= 0 || img.height <= 0)
-        return nullptr;
     const size_t rowBytes = static_cast<size_t>(img.width) * 4;
-    if (static_cast<size_t>(img.height) > (std::numeric_limits<size_t>::max)() / rowBytes || img.ByteSize() < rowBytes * static_cast<size_t>(img.height))
+    if (img.width <= 0 || img.height <= 0 || img.ByteSize() < rowBytes * static_cast<size_t>(img.height))
         return nullptr;
-    if (const auto it = bitmaps_.find(item.imageId); it != bitmaps_.end() && it->second)
-        return it->second.get();
-    winrt::com_ptr<ID2D1Bitmap1> bmp;
-    D2D1_BITMAP_PROPERTIES1 bp =
-        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    if (FAILED(d2d->CreateBitmap(D2D1::SizeU(UINT32(img.width), UINT32(img.height)), img.Data(), UINT32(rowBytes), &bp, bmp.put())) || !bmp)
-        return nullptr;
-    auto* raw = bmp.get();
-    bitmaps_.emplace(item.imageId, std::move(bmp));
-    return raw;
+    auto& bmp = bitmaps_[item.imageId];
+    if (!bmp) {
+        D2D1_BITMAP_PROPERTIES1 bp =
+            D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        d2d->CreateBitmap(D2D1::SizeU(UINT32(img.width), UINT32(img.height)), img.Data(), UINT32(rowBytes), &bp, bmp.put());
+    }
+    return bmp.get();
 }
 
 float BarPainter::MapX(float u) const { return wave_.MapX(u); }

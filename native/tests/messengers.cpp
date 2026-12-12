@@ -274,29 +274,29 @@ TEST(MessengersTest, WeChatThrottle)
     {
         WeChatThrottleInput in{WeChatBusyState::ForegroundShown, false, 0, 5000, 1000, 0, false, false, 0};
         const auto out = EvaluateWeChatThrottle(in);
-        EXPECT_TRUE(out.waitMs == 0 && out.nextSampledWhileBusy && !out.clearReadingAndBaseline) << "initial foreground sample reads immediately";
+        EXPECT_TRUE(out.waitMs == 0 && out.nextSampledWhileBusy) << "initial foreground sample reads immediately";
     }
     // ForegroundShown with unread == 0 stays blocked when held rows already exist.
     {
         WeChatThrottleInput in{WeChatBusyState::ForegroundShown, true, 0, 5000, 1000, 0, true, false, 0};
         const auto out = EvaluateWeChatThrottle(in);
-        EXPECT_TRUE(out.waitMs == 1000 && out.clearReadingAndBaseline) << "foreground with zero unread does not poll UIA";
+        EXPECT_EQ(out.waitMs, 1000u) << "foreground with zero unread does not poll UIA";
     }
     // ForegroundShown with unread > 0 debounces at 2s so reading inside WeChat clears Atrium's badge.
     {
         WeChatThrottleInput soon{WeChatBusyState::ForegroundShown, true, 3, 2500, 1000, 0, true, false, 0};
         const auto waitSoon = EvaluateWeChatThrottle(soon);
-        EXPECT_TRUE(waitSoon.waitMs == 500 && waitSoon.clearReadingAndBaseline) << "foreground unread read debounces until 2s";
+        EXPECT_EQ(waitSoon.waitMs, 500u) << "foreground unread read debounces until 2s";
 
         WeChatThrottleInput due{WeChatBusyState::ForegroundShown, true, 3, 3000, 1000, 0, true, false, 0};
         const auto allowDue = EvaluateWeChatThrottle(due);
-        EXPECT_TRUE(allowDue.waitMs == 0 && allowDue.clearReadingAndBaseline) << "foreground unread read proceeds after 2s";
+        EXPECT_EQ(allowDue.waitMs, 0u) << "foreground unread read proceeds after 2s";
     }
     // Modal dialogs stay blocked even when unread > 0.
     {
         WeChatThrottleInput dlg{WeChatBusyState::Dialog, true, 3, 5000, 1000, 0, true, false, 0};
         const auto out = EvaluateWeChatThrottle(dlg);
-        EXPECT_TRUE(out.waitMs == 1000 && out.clearReadingAndBaseline) << "dialog state never polls UIA";
+        EXPECT_EQ(out.waitMs, 1000u) << "dialog state never polls UIA";
     }
     // Cool-down break transitions and throttle bypass.
     {
@@ -309,8 +309,7 @@ TEST(MessengersTest, WeChatThrottle)
 
         WeChatThrottleInput enter{WeChatBusyState::ForegroundShown, true, 3, 1500, 1000, 0, true, false, 0, true};
         const auto enterOut = EvaluateWeChatThrottle(enter);
-        EXPECT_TRUE(enterOut.waitMs == 0 && enterOut.nextSampledWhileBusy && enterOut.clearReadingAndBaseline)
-            << "breakCooldown bypasses 2s wait on ForegroundShown";
+        EXPECT_TRUE(enterOut.waitMs == 0 && enterOut.nextSampledWhileBusy) << "breakCooldown bypasses 2s wait on ForegroundShown";
 
         WeChatThrottleInput leave{WeChatBusyState::None, true, 3, 1500, 1000, 1700, true, false, 0, true};
         const auto leaveOut = EvaluateWeChatThrottle(leave);
@@ -319,14 +318,28 @@ TEST(MessengersTest, WeChatThrottle)
         // #190: ForegroundShown with unread==0 keeps 1000 ms wait and 0 polls even on breakCooldown.
         WeChatThrottleInput fgZeroBreak{WeChatBusyState::ForegroundShown, true, 0, 1500, 1000, 0, true, false, 0, true};
         const auto fgZeroBreakOut = EvaluateWeChatThrottle(fgZeroBreak);
-        EXPECT_TRUE(fgZeroBreakOut.waitMs == 1000 && fgZeroBreakOut.clearReadingAndBaseline)
-            << "#190: ForegroundShown with unread==0 keeps 1000 ms wait and zero UIA polls on breakCooldown";
+        EXPECT_EQ(fgZeroBreakOut.waitMs, 1000u) << "#190: ForegroundShown with unread==0 keeps 1000 ms wait and zero UIA polls on breakCooldown";
 
-        // #190: None 300 ms cooldown wait keeps !clearReadingAndBaseline.
+        // #190: None 300 ms cooldown wait delays polling until cooldown expires.
         WeChatThrottleInput noneCooldown{WeChatBusyState::None, true, 0, 1100, 1000, 1300, false, false, 0, false};
         const auto noneCooldownOut = EvaluateWeChatThrottle(noneCooldown);
-        EXPECT_TRUE(noneCooldownOut.waitMs == 200 && !noneCooldownOut.clearReadingAndBaseline) << "#190: None 300 ms cooldown keeps !clearReadingAndBaseline";
+        EXPECT_EQ(noneCooldownOut.waitMs, 200u) << "#190: None 300 ms cooldown delays until expiry";
     }
+}
+
+TEST(MessengersTest, TraeCnNoticeReusesProjectWindow)
+{
+    const auto id = FoldCase(L"ByteDance.TraeCN");
+    const bool match = NoticeMatchesExecutable(id, LR"(C:\Apps\Trae CN\Trae CN.exe)");
+    ASSERT_TRUE(match);
+    EXPECT_EQ(ChooseNoticeAppRoute({.hasAppWindow = match}, id), NoticeAppRoute::ShowAppWindow);
+    EXPECT_EQ(ChooseNoticeAppRoute({.hasTrayIcon = true, .trayFlashing = true, .hasAppWindow = match}, id), NoticeAppRoute::ShowAppWindow);
+    EXPECT_EQ(ChooseNoticeAppRoute({.hasMatchingTitleWindow = true, .hasAppWindow = match}, id), NoticeAppRoute::ActivateTitleWindow);
+    EXPECT_EQ(ChooseNoticeAppRoute({.hasTrayIcon = true}, id), NoticeAppRoute::ClickTrayIcon);
+    EXPECT_EQ(ChooseNoticeAppRoute({}, id), NoticeAppRoute::ShellOpen);
+    EXPECT_FALSE(NoticeMatchesExecutable(id, L"Trae.exe"));
+    EXPECT_FALSE(NoticeMatchesExecutable(L"other.traecn", L"Trae CN.exe"));
+    EXPECT_TRUE(NoticeMatchesExecutable(L"hyperdown", L"Hyperdown.exe"));
 }
 
 TEST(MessengersTest, NoticeRouting)
@@ -406,78 +419,26 @@ TEST(MessengersTest, WpnWatcherHelpers)
     EXPECT_TRUE(!IsWpnDatabaseFile(L"wpndatabase.db-shm") && !IsWpnDatabaseFile(L"wpndatabase.db.tmp") && !IsWpnDatabaseFile(L"other.db"))
         << "#246: IsWpnDatabaseFile ignores shm and unrelated files";
 
-    EXPECT_TRUE(WpnNoOpBackoffMs(0) == kWpnSelfEchoMs && WpnNoOpBackoffMs(1) == 5000 && WpnNoOpBackoffMs(2) == 15000 && WpnNoOpBackoffMs(3) == 45000 &&
-                WpnNoOpBackoffMs(4) == 120000 && WpnNoOpBackoffMs(8) == 120000)
-        << "#246: WpnNoOpBackoffMs grows and caps exponential suppression";
     EXPECT_TRUE(WpnFailureBackoffMs(0) == 0 && WpnFailureBackoffMs(1) == 1000 && WpnFailureBackoffMs(2) == 2000 && WpnFailureBackoffMs(7) == 60000 &&
                 WpnFailureBackoffMs(50) == 60000)
         << "#295: a failed read waits a second, doubling up to a minute";
     EXPECT_TRUE(ShouldLogWpnFailure(1) && ShouldLogWpnFailure(3) && !ShouldLogWpnFailure(4) && ShouldLogWpnFailure(100)) << "#295: failures logged sparingly";
-
-    int streak = 0;
-    EXPECT_TRUE(NextWpnSuppressUntil(1000, 0, true, false, streak) == 6000 && streak == 1) << "#246: first no-op dir trigger backs off 5s";
-    EXPECT_TRUE(NextWpnSuppressUntil(10000, 6000, true, false, streak) == 25000 && streak == 2) << "#246: second no-op dir trigger backs off 15s";
-    EXPECT_TRUE(NextWpnSuppressUntil(30000, 25000, true, true, streak) == 30000 + kWpnSelfEchoMs && streak == 0)
-        << "#246: changed poll resets backoff streak and sets self-echo guard";
-    streak = 2;
-    EXPECT_TRUE(NextWpnSuppressUntil(40000, 50000, false, false, streak) == 50000 && streak == 2)
-        << "#246: fallback poll inside suppression window preserves dir no-op streak";
-    EXPECT_TRUE(NextWpnSuppressUntil(50000, 50000, false, false, streak) == 50000 + kWpnSelfEchoMs && streak == 0)
-        << "#246: quiet fallback poll at suppression expiry resets dir no-op streak";
-    streak = 4;
-    EXPECT_TRUE(NextWpnSuppressUntil(340000, 50000, false, false, streak) == 340000 + kWpnSelfEchoMs && streak == 0)
-        << "#246: quiet fallback poll after suppression expiry resets dir no-op streak";
-
-    const WpnWatchErrorAction pending = ClassifyWpnWatchError(ERROR_IO_INCOMPLETE);
-    EXPECT_TRUE(pending.keepPending && !pending.reissue && !pending.close && !pending.rescanNeeded) << "#246: ERROR_IO_INCOMPLETE keeps watch pending";
-    const WpnWatchErrorAction enumDir = ClassifyWpnWatchError(ERROR_NOTIFY_ENUM_DIR);
-    EXPECT_TRUE(!enumDir.keepPending && enumDir.reissue && !enumDir.close && enumDir.rescanNeeded)
-        << "#246: ERROR_NOTIFY_ENUM_DIR reissues watch and forces rescan";
-    const WpnWatchErrorAction fatal = ClassifyWpnWatchError(ERROR_ACCESS_DENIED);
-    EXPECT_TRUE(!fatal.keepPending && !fatal.reissue && fatal.close && !fatal.rescanNeeded) << "#246: fatal watch error closes watcher without rescan";
 
     EXPECT_EQ(NextWpnWaitMs(1000, true, true, 1200, 500, false), 200u) << "#246: pending debounced dir poll waits until due tick";
     EXPECT_EQ(NextWpnWaitMs(1500, true, true, 1200, 500, false), 0u) << "#246: overdue pending dir poll runs immediately";
     EXPECT_EQ(NextWpnWaitMs(10000, true, false, 0, 9000, false), kWpnIdleFallbackMs - 1000) << "#246: idle watch uses 5m fallback";
     EXPECT_EQ(NextWpnWaitMs(10000, true, false, 0, 9000, true), kWpnRecentFallbackMs - 1000) << "#246: active-toast watch uses 60s fallback";
     EXPECT_EQ(NextWpnWaitMs(10000, false, false, 0, 9000, false), kWpnNoWatchPollMs - 1000) << "#246: inactive watch uses 15s fallback";
+}
 
-    // #397: WPN overflow rescan respects suppressDirUntil so self-echo bursts cannot spin a ~1 Hz poll loop.
-    const WpnWatchConsumeResult zeroCompletion = ClassifyWpnWatchCompletion(0, false);
-    EXPECT_TRUE(!zeroCompletion.dbChanged && zeroCompletion.rescanNeeded) << "P2-5: 0-byte successful completion classifies as rescanNeeded";
-    const WpnWatchConsumeResult sizedCompletion = ClassifyWpnWatchCompletion(64, true);
-    EXPECT_TRUE(sizedCompletion.dbChanged && !sizedCompletion.rescanNeeded) << "P2-5: sized completion preserves dbChanged without rescanNeeded";
-
-    WpnPendingDirState suppressed;
-    ApplyWpnWatchConsume(suppressed, sizedCompletion, 1500, 5000);
-    EXPECT_TRUE(!suppressed.hasPendingDirPoll && !suppressed.pendingRescan && suppressed.pendingPollAt == 0)
-        << "P2-5: normal dbChanged inside suppressDirUntil is ignored";
-
-    ApplyWpnWatchConsume(suppressed, sizedCompletion, 5000, 5000);
-    EXPECT_TRUE(suppressed.hasPendingDirPoll && !suppressed.pendingRescan && suppressed.pendingPollAt == 5000 + kWpnDebounceMs)
-        << "P2-5: normal dbChanged at suppressDirUntil schedules debounced poll";
-
-    WpnPendingDirState overflow;
-    ApplyWpnWatchConsume(overflow, zeroCompletion, 1500, 5000);
-    EXPECT_TRUE(overflow.hasPendingDirPoll && overflow.pendingRescan && overflow.pendingPollAt == 5000)
-        << "#397: 0-byte overflow rescan inside suppressDirUntil defers until suppressDirUntil";
-    ApplyWpnWatchConsume(overflow, {.dbChanged = false, .rescanNeeded = enumDir.rescanNeeded}, 1600, 5000);
-    EXPECT_EQ(overflow.pendingPollAt, 5000u) << "P2-5: repeated overflow coalesces without pushing pendingPollAt";
-    EXPECT_EQ(NextWpnWaitMs(1500, true, overflow.hasPendingDirPoll, overflow.pendingPollAt, 1000, false), 3500u)
-        << "#397: overflow rescan wait honors suppressDirUntil when watch remains active";
-
-    WpnPendingDirState overflowAfterSuppress;
-    ApplyWpnWatchConsume(overflowAfterSuppress, zeroCompletion, 6000, 5000);
-    EXPECT_TRUE(overflowAfterSuppress.hasPendingDirPoll && overflowAfterSuppress.pendingRescan && overflowAfterSuppress.pendingPollAt == 6000 + kWpnDebounceMs)
-        << "P2-5: overflow rescan after suppressDirUntil schedules after kWpnDebounceMs";
-    EXPECT_EQ(NextWpnWaitMs(6000, false, overflowAfterSuppress.hasPendingDirPoll, overflowAfterSuppress.pendingPollAt, 1000, false), kWpnDebounceMs)
-        << "P2-5: overflow rescan wait uses kWpnDebounceMs even when Reissue fails and watcher closes";
-
-    int rescanStreak = 2;
-    EXPECT_TRUE(NextWpnSuppressUntil(1700, 5000, true, false, rescanStreak) == 1700 + 45000 && rescanStreak == 3)
-        << "#397: no-op overflow rescan increments noOpStreak and backs off instead of 1Hz looping";
-    EXPECT_TRUE(NextWpnSuppressUntil(1700, 5000, true, true, rescanStreak) == 1700 + kWpnSelfEchoMs && rescanStreak == 0)
-        << "P2-5: changed overflow rescan resets noOpStreak";
+TEST(MessengersTest, SecondToastDuringSelfEcho)
+{
+    const ULONGLONG first = 10000, until = first + kWpnSelfEchoMs;
+    const auto due = WpnChangeDeadline(first + 1000, until, 0);
+    EXPECT_EQ(due, until);
+    EXPECT_EQ(NextWpnWaitMs(first + 1000, true, true, due, first, true), 1000u);
+    EXPECT_EQ(WpnChangeDeadline(until - 10, until, due), due);
+    EXPECT_EQ(WpnChangeDeadline(first + 3000, until, 0), first + 3000 + kWpnDebounceMs);
 }
 
 TEST(MessengersTest, WpnToastSignaturePrecheck)
