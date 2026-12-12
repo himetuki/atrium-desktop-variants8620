@@ -617,31 +617,36 @@ void HandleUsbMessage()
     g_app.notes->Post(std::move(notice));
 }
 
+void HandleStatusTimer()
+{
+    std::erase_if(g_app.drainingBars, [](const auto& bar) { return bar->WaitStopRendering(0); });
+    if (!g_app.trayAdded)
+        AddTrayIcon();
+    if (g_app.guard && WaitForSingleObject(g_app.guard, 0) == WAIT_OBJECT_0) {
+        Log(L"guard: it went away; started again");
+        EnsureGuard(g_app.guard);
+    }
+    if (!g_app.gamePause.paused)
+        UpdateStatus();
+    if (ShouldRetryTrayStopNow(g_app.trayStopHandoff, GetTickCount64()))
+        ApplyShellSettings(g_app.displaySettings);
+    if (g_app.chrome)
+        g_app.chrome->Enforce();
+    static ULONGLONG lastPruneAt = 0;
+    const ULONGLONG now = GetTickCount64();
+    if ((!g_app.messengerSources.empty() || !RecentQqFlashes().empty()) && now - lastPruneAt >= 30000) {
+        lastPruneAt = now;
+        PruneDeadMessengerPids(now);
+    }
+    SyncGamePause(false, true);
+}
+
 bool HandleHostTimer(HWND h, WPARAM w)
 {
     if (w == kReadyTimer)
         return TrySignalReadyEvent(h), true;
     if (w == kStatusTimer) {
-        std::erase_if(g_app.drainingBars, [](const auto& bar) { return bar->WaitStopRendering(0); });
-        if (!g_app.trayAdded)
-            AddTrayIcon();
-        if (g_app.guard && WaitForSingleObject(g_app.guard, 0) == WAIT_OBJECT_0) {
-            Log(L"guard: it went away; started again");
-            EnsureGuard(g_app.guard);
-        }
-        if (!g_app.gamePause.paused)
-            UpdateStatus();
-        if (ShouldRetryTrayStopNow(g_app.trayStopHandoff, GetTickCount64()))
-            ApplyShellSettings(g_app.displaySettings);
-        if (g_app.chrome)
-            g_app.chrome->Enforce();
-        static ULONGLONG lastPruneAt = 0;
-        const ULONGLONG now = GetTickCount64();
-        if ((!g_app.messengerSources.empty() || !RecentQqFlashes().empty()) && now - lastPruneAt >= 30000) {
-            lastPruneAt = now;
-            PruneDeadMessengerPids(now);
-        }
-        SyncGamePause(false, true);
+        HandleStatusTimer();
         return true;
     }
     if (w == kMessengerTimer) {

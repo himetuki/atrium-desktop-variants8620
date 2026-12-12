@@ -74,9 +74,7 @@ void BuoyModel::Trigger(double now)
         return;
     if (phase_ == BuoyPhase::Stable) {
         stableEnd_ = std::max(stableEnd_, now + tuning_.holdMs);
-    } else if (phase_ == BuoyPhase::LowFloat) {
-        Restart(now); // a newer notification lifts the low float again
-    } else if (phase_ == BuoyPhase::Disappear) {
+    } else if (phase_ == BuoyPhase::LowFloat || phase_ == BuoyPhase::Disappear) {
         Restart(now);
     }
 }
