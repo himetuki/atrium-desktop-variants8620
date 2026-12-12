@@ -871,6 +871,23 @@ inline std::string SelectPackagedAppIdFromManifest(std::string_view xml, std::st
     return bestAny;
 }
 
+// Explorer can show its first folder behind the window that was active at the click.
+// Consume the request once, and never follow the user to another foreground window.
+struct ExplorerLaunchFocus {
+    HWND previous = nullptr;
+    ULONGLONG deadline = 0;
+
+    bool Take(HWND foreground, HWND folder, ULONGLONG now)
+    {
+        if (foreground != previous || now >= deadline)
+            previous = nullptr;
+        if (!previous || !folder)
+            return false;
+        previous = nullptr;
+        return true;
+    }
+};
+
 // Bounded exponential backoff for re-identifying live top-level windows whose
 // initial process/app-id lookup returned empty (startup race / transient block).
 struct TaskReidentifyPolicy {

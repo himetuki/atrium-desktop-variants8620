@@ -363,6 +363,8 @@ TaskPin ResolveTaskPin(const PinnedApp& app)
     p.specific = p.webApp || Lower(args).find(L"--profile-directory") != std::wstring::npos;
     p.exe = AppExecutable(target);
     p.aumid = aumid;
+    p.plainExplorer = Lower(aumid) == L"microsoft.windows.explorer" && args.empty() && app.args.empty() &&
+                      (target.empty() || Lower(PathFindFileNameW(target.c_str())) == L"explorer.exe");
     if (Lower(aumid) == L"microsoft.windows.explorer" && p.exe.empty()) {
         wchar_t winDir[MAX_PATH] = {};
         if (GetWindowsDirectoryW(winDir, ARRAYSIZE(winDir))) {

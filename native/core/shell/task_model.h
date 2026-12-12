@@ -182,6 +182,7 @@ struct TaskPin {
     bool specific = false;
     bool webApp = false;
     bool installedWebApp = false;
+    bool plainExplorer = false;
 };
 
 std::wstring TaskHwndKey(HWND h);

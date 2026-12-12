@@ -80,6 +80,7 @@ struct TaskModel::Impl {
     std::unordered_set<std::wstring> namesRequested;
     std::unordered_map<std::wstring, uint64_t> iconVersion;
     std::vector<PendingRestore> pendingRestores;
+    ExplorerLaunchFocus explorerFocus;
     std::vector<PendingClose> pendingCloses;
 
     std::unique_ptr<detail::TaskIconWorker> iconWorker;
@@ -139,6 +140,7 @@ struct TaskModel::Impl {
     void EnqueuePendingClose(HWND window, DWORD pid, bool wasVisible, bool wasIconic);
     void ProcessPendingCloses();
     void Activate(const std::wstring& key, HMONITOR monitor);
+    void FinishExplorerLaunch();
     std::vector<AppProcessIdentity> TerminationTargets(const std::wstring& key) const;
     std::wstring PinTarget(const std::wstring& key) const;
     PinnedApp PinFor(const std::wstring& key) const;

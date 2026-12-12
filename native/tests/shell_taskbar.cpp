@@ -77,6 +77,36 @@ TEST(ShellTaskbarTest, GamePredicates)
     EXPECT_FALSE(atrium::IsGamePidCacheValid(1000, 3000, 1, 2)) << "shell_taskbar IsGamePidCacheValid check failed";
 }
 
+TEST(ShellTaskbarTest, FirstExplorerWindowFocus)
+{
+    const HWND browser = reinterpret_cast<HWND>(uintptr_t{1});
+    const HWND folder = reinterpret_cast<HWND>(uintptr_t{2});
+    const HWND editor = reinterpret_cast<HWND>(uintptr_t{3});
+    atrium::ExplorerLaunchFocus request{browser, 2000};
+    EXPECT_FALSE(request.Take(browser, nullptr, 50));
+    EXPECT_TRUE(request.Take(browser, folder, 300));
+    EXPECT_FALSE(request.Take(browser, folder, 350));
+
+    request = {browser, 2000};
+    EXPECT_FALSE(request.Take(folder, folder, 300));
+    EXPECT_FALSE(request.Take(browser, folder, 350));
+    request = {browser, 2000};
+    EXPECT_FALSE(request.Take(editor, nullptr, 200));
+    EXPECT_FALSE(request.Take(browser, folder, 300));
+    request = {browser, 2000};
+    EXPECT_FALSE(request.Take(browser, folder, 2100));
+}
+
+TEST(ShellTaskbarTest, ExplorerPinWithFolderArgumentsKeepsItsLaunchBehavior)
+{
+    atrium::PinnedApp pin{L"File Explorer", L"C:\\Windows\\explorer.exe", {}, L"Microsoft.Windows.Explorer"};
+    EXPECT_TRUE(atrium::detail::ResolveTaskPin(pin).plainExplorer);
+    pin.args = L"C:\\Users";
+    EXPECT_FALSE(atrium::detail::ResolveTaskPin(pin).plainExplorer);
+    pin = {L"Other", L"C:\\Other.exe", {}, L"Other.App"};
+    EXPECT_FALSE(atrium::detail::ResolveTaskPin(pin).plainExplorer);
+}
+
 TEST(ShellTaskbarTest, PendingRestoresAndHiddenWindows)
 {
     const HWND a = reinterpret_cast<HWND>(uintptr_t{0x101});

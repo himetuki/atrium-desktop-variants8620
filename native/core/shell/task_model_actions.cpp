@@ -219,13 +219,28 @@ void TaskModel::Impl::Raise(HWND h)
         [self](HWND target) { return self && std::ranges::any_of(self->pendingRestores, [target](const PendingRestore& p) { return p.window == target; }); });
 }
 
+void TaskModel::Impl::FinishExplorerLaunch()
+{
+    const TaskItem* task = Find(L"microsoft.windows.explorer");
+    const HWND folder = task && task->windows.size() == 1 ? task->windows.front() : nullptr;
+    if (!explorerFocus.Take(ForegroundRoot(), folder, GetTickCount64()))
+        return;
+    wchar_t cls[64]{};
+    if (GetClassNameW(folder, cls, ARRAYSIZE(cls)) && wcscmp(cls, L"CabinetWClass") == 0 && !IsIconic(folder))
+        BringToFront(folder);
+}
+
 void TaskModel::Impl::Activate(const std::wstring& key, HMONITOR monitor)
 {
+    explorerFocus = {};
     const TaskItem* t = Find(key);
     auto windows = t ? t->windows : std::vector<HWND>{};
     std::erase_if(windows, [](HWND h) { return !IsWindowVisible(h); });
     FilterWindowsToMonitor(windows, monitor);
     if (windows.empty()) {
+        // Only an ordinary click with no existing folder on any monitor (#418).
+        if (t && t->pinned && t->windows.empty() && key == L"microsoft.windows.explorer" && pins[static_cast<size_t>(t->pinIndex)].plainExplorer)
+            explorerFocus = {ForegroundRoot(), GetTickCount64() + kRestoreWaitMs};
         Launch(key);
         return;
     }

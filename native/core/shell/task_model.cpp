@@ -294,6 +294,8 @@ void TaskModel::Impl::Tick()
         dirty = false;
         Rescan();
         changed = Rebuild();
+        if (explorerFocus.previous)
+            FinishExplorerLaunch();
     }
     if (changed || notify) {
         notify = false;
