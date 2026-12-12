@@ -52,6 +52,11 @@ StageManager::StageManager(HINSTANCE instance, TaskModel& tasks, std::wstring di
 
 StageManager::~StageManager()
 {
+    // The windows outlive the state they draw, and tearing that down (the COM release) can pump a paint.
+    surface_.paint = nullptr;
+    surface_.message = nullptr;
+    flight_.paint = nullptr;
+    flight_.message = nullptr;
     std::unique_lock lk(actionLock_);
     actionStop_ = true;
     lk.unlock();
