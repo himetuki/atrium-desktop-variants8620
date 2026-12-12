@@ -582,6 +582,12 @@ void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop, bool raiseT
         failedFrames_ = 0;
         firstPaint_ = !wasHiding;
         StartGlassWait();
+        // Win10 WGC can replace a reused popup with a black rectangle after SW_HIDE.
+        // Re-arm exclusion while the HWND is still hidden, before its next frame.
+        if (!wasHiding && !private_ && !g_capturable && !g_captureVisible && !IsWindowVisible(hwnd_)) {
+            SetWindowDisplayAffinity(hwnd_, WDA_NONE);
+            ApplyCaptureExclusion();
+        }
         ShowWindow(hwnd_, activate && activatable_ ? SW_SHOW : SW_SHOWNOACTIVATE);
         if (!wasVisible)
             ApplyCaptureExclusion();
