@@ -179,7 +179,8 @@ private:
     bool UpdateCursor(const Widget& w, LPARAM lp, LRESULT& r) const;
     bool Message(Widget& w, UINT m, WPARAM wp, LPARAM lp, LRESULT& r);
     bool OnWindowPosChanging(Widget& w, WINDOWPOS* pos);
-    bool OnWindowPosChanged(Widget& w, const WINDOWPOS* pos);
+    void RequestRestack();
+    bool NeedsVisibilityRestore(const Widget& w) const;
     bool OnMouseWheel(Widget& w, WPARAM wp) const;
     bool OnMouseLeave(Widget& w) const;
     bool OnLButtonDown(Widget& w);

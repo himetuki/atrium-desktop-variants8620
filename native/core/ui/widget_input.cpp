@@ -161,41 +161,33 @@ bool DesktopWidgets::UpdateCursor(const Widget& w, LPARAM lp, LRESULT& r) const
 
 bool DesktopWidgets::ShouldStayVisible(const Widget& w) const { return enabled_ && w.displayActive && !w.overflowHidden && w.surface && w.surface->Visible(); }
 
+void DesktopWidgets::RequestRestack()
+{
+    if (!zMoving_ && !restackPosted_)
+        restackPosted_ = PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0) != FALSE;
+}
+
+bool DesktopWidgets::NeedsVisibilityRestore(const Widget& w) const
+{
+    if (!ShouldStayVisible(w))
+        return false;
+    const HWND hw = w.surface->Hwnd();
+    return !IsWindowVisible(hw) || IsIconic(hw);
+}
+
 bool DesktopWidgets::OnWindowPosChanging(Widget& w, WINDOWPOS* pos)
 {
     if (!pos)
         return false;
     if (ShouldStayVisible(w) && (pos->flags & SWP_HIDEWINDOW) != 0) {
         pos->flags &= ~SWP_HIDEWINDOW;
-        if (!restackPosted_) {
-            restackPosted_ = true;
-            PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0);
-        }
+        RequestRestack();
     }
     // Only Restack may move widgets in the z-order.
     if (!zMoving_) {
-        if (!(pos->flags & SWP_NOZORDER) && !restackPosted_) {
-            restackPosted_ = true;
-            PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0);
-        }
+        if (!(pos->flags & SWP_NOZORDER))
+            RequestRestack();
         pos->flags |= SWP_NOZORDER;
-    }
-    return false;
-}
-
-bool DesktopWidgets::OnWindowPosChanged(Widget& w, const WINDOWPOS* pos)
-{
-    if (!pos || !(pos->flags & SWP_HIDEWINDOW) || !ShouldStayVisible(w))
-        return false;
-    HWND hw = w.surface->Hwnd();
-    if (!IsWindowVisible(hw) || IsIconic(hw)) {
-        const bool prevZ = std::exchange(zMoving_, true);
-        SetWindowPos(hw, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-        zMoving_ = prevZ;
-        if (!restackPosted_) {
-            restackPosted_ = true;
-            PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0);
-        }
     }
     return false;
 }
@@ -523,16 +515,22 @@ bool DesktopWidgets::Message(Widget& w, UINT m, WPARAM wp, LPARAM lp, LRESULT& r
     case WM_MOUSEACTIVATE: r = MouseActivate(w, lp); return true;
     case WM_SYSCOMMAND:
         if (ShouldStayVisible(w) && (wp & 0xFFF0) == SC_MINIMIZE) {
-            if (!restackPosted_) {
-                restackPosted_ = true;
-                PostMessageW(host_, WM_WIDGET_RESTACK, 0, 0);
-            }
+            RequestRestack();
             r = 0;
             return true;
         }
         return false;
     case WM_WINDOWPOSCHANGING: return OnWindowPosChanging(w, reinterpret_cast<WINDOWPOS*>(lp));
-    case WM_WINDOWPOSCHANGED: return OnWindowPosChanged(w, reinterpret_cast<const WINDOWPOS*>(lp));
+    // Win+D may minimize or hide without SWP_HIDEWINDOW. Restore after the shell finishes changing the window.
+    case WM_SHOWWINDOW:
+    case WM_SIZE:
+        if ((m == WM_SHOWWINDOW ? !wp : wp == SIZE_MINIMIZED) && ShouldStayVisible(w))
+            RequestRestack();
+        return false;
+    case WM_WINDOWPOSCHANGED:
+        if (!zMoving_ && NeedsVisibilityRestore(w))
+            RequestRestack();
+        return false;
     case WM_MOUSEWHEEL: return OnMouseWheel(w, wp);
     case WM_SETCURSOR: return UpdateCursor(w, lp, r);
     case WM_MOUSELEAVE: return OnMouseLeave(w);

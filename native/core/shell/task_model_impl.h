@@ -6,6 +6,8 @@
 #include "shell/task_rules.h"
 
 #include <windows.h>
+#include <shobjidl.h>
+#include <winrt/base.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +54,7 @@ struct TaskModel::Impl {
     std::function<void(HWND)> onFlash;
     std::function<void(HWND)> onForeground;
     bool comOwned = false;
+    winrt::com_ptr<IVirtualDesktopManager> desktops;
     UINT shellHookMsg = 0, readyMsg = 0, restoreMsg = 0;
     std::vector<HWINEVENTHOOK> hooks;
     bool shellHooked = false, timerArmed = false, restoreTimerArmed = false, closeTimerArmed = false, reidentifyTimerArmed = false, dirty = true,

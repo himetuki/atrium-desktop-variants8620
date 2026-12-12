@@ -844,6 +844,47 @@ TEST(DisplaySettingsTest, WidgetStacking251)
 }
 
 // Minimizing / restoring windows: the widgets stay right above the desktop host, never over any window.
+TEST(DisplaySettingsTest, ShowDesktopRestoresBothWidgets)
+{
+    // Real, off-screen tool windows. Simulate the shell hiding one widget and minimizing the other.
+    struct TestWidget {
+        HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, -30000, -30000, 16, 16, nullptr, nullptr,
+                                    GetModuleHandleW(nullptr), nullptr);
+        TestWidget() = default;
+        TestWidget(const TestWidget&) = delete;
+        TestWidget& operator=(const TestWidget&) = delete;
+        TestWidget(TestWidget&&) = delete;
+        TestWidget& operator=(TestWidget&&) = delete;
+        ~TestWidget() { DestroyWindow(hwnd); }
+    } hidden, minimized;
+    ASSERT_NE(hidden.hwnd, nullptr);
+    ASSERT_NE(minimized.hwnd, nullptr);
+    ShowWindow(minimized.hwnd, SW_SHOWMINNOACTIVE);
+    const std::vector<HWND> widgets{hidden.hwnd, minimized.hwnd};
+    const auto snapshot = CollectStackSnapshot(widgets);
+    EXPECT_TRUE(std::ranges::any_of(snapshot, [&](const StackWindow& w) { return w.hwnd == hidden.hwnd && w.widget && !w.visible; }));
+
+    WidgetStackPlan plan;
+    plan.showDesktop = plan.topmostFloor = true;
+    DWORD error = 0;
+    bool restored = false;
+    ApplyWidgetZOrder(widgets, plan, nullptr, error, &restored);
+    EXPECT_EQ(error, 0u);
+    EXPECT_TRUE(restored);
+    for (HWND hw : widgets) {
+        EXPECT_TRUE(IsWindowVisible(hw));
+        EXPECT_FALSE(IsIconic(hw));
+        EXPECT_NE(GetWindowLongPtrW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+    }
+
+    plan.showDesktop = plan.topmostFloor = false;
+    plan.after = HWND_TOP;
+    ApplyWidgetZOrder(widgets, plan, nullptr, error);
+    EXPECT_EQ(error, 0u);
+    for (HWND hw : widgets)
+        EXPECT_EQ(GetWindowLongPtrW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+}
+
 TEST(DisplaySettingsTest, WidgetStackingMinimize)
 {
     const RECT mon1{0, 0, 2560, 1440};

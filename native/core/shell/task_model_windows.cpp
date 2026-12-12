@@ -214,7 +214,7 @@ TaskWinInfo ComputeTaskWinInfo(HWND h, DWORD pid, const wchar_t* cls)
 }
 
 // The Windows taskbar's rules for what gets a button.
-bool IsTaskAppWindow(HWND h, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title)
+bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title)
 {
     RECT rc{};
     if (!IsWindowVisible(h) || !GetWindowRect(h, &rc))
@@ -222,13 +222,17 @@ bool IsTaskAppWindow(HWND h, DWORD& pid, wchar_t* cls, int clsCap, std::wstring&
     if (!IsTaskbarWindowCandidate(GetWindowLongPtrW(h, GWL_STYLE), GetWindowLongPtrW(h, GWL_EXSTYLE), GetWindow(h, GW_OWNER) != nullptr, IsIconic(h) != FALSE,
                                   rc.right - rc.left, rc.bottom - rc.top))
         return false;
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
-        return false;
     pid = 0;
     GetWindowThreadProcessId(h, &pid);
     if (!pid || pid == GetCurrentProcessId())
         return false;
+    DWORD cloak = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloak, sizeof(cloak))) && cloak) {
+        BOOL current = FALSE;
+        if (cloak != DWM_CLOAKED_SHELL || !desktops || FAILED(desktops->IsWindowOnCurrentVirtualDesktop(h, &current)) ||
+            !KeepCloakedTask(cloak, previousPid == pid, IsIconic(h) != FALSE, current != FALSE))
+            return false;
+    }
     if (!GetClassNameW(h, cls, clsCap))
         return false;
     // Shell windows, plus top-level CoreWindows (Start, Search: shell UI, not apps;

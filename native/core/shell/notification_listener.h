@@ -69,6 +69,12 @@ struct WpnToastSignature {
 // Read-only fingerprint of toast rows in wpndatabase.db; returns nullopt if unavailable, locked, or schema differs.
 std::optional<WpnToastSignature> ReadWpnToastSignature(const std::wstring& dbPath);
 
+// A second toast can arrive during the listener's own writes. Check once when the quiet period ends.
+inline ULONGLONG WpnChangeDeadline(ULONGLONG now, ULONGLONG suppressUntil, ULONGLONG pending)
+{
+    return pending ? pending : std::max(now + kWpnDebounceMs, suppressUntil);
+}
+
 inline DWORD NextWpnWaitMs(ULONGLONG nowTick, bool watchActive, bool hasPendingDirPoll, ULONGLONG pendingPollAt, ULONGLONG lastPollAt, bool hasActiveToast)
 {
     if (hasPendingDirPoll)

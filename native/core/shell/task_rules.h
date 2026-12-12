@@ -5,6 +5,7 @@
 #include "shell/messengers.h"
 
 #include <windows.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <array>
@@ -529,6 +530,12 @@ inline bool PinMatchesSubdirLauncherExe(const std::wstring& pinExePath, const st
     const std::wstring pinRoot = WpsVersionRoot(pinLower, pinStem);
     const std::wstring winRoot = WpsVersionRoot(winLower, winStem);
     return !pinRoot.empty() && pinRoot == winRoot;
+}
+
+// Win+D can cloak a full-screen player without minimizing it. Never admit a prelaunched app or a window from another desktop.
+inline bool KeepCloakedTask(DWORD cloak, bool knownWindow, bool iconic, bool currentDesktop)
+{
+    return cloak == DWM_CLOAKED_SHELL && (knownWindow || iconic) && currentDesktop;
 }
 
 inline bool IsTaskbarWindowCandidate(LONG_PTR style, LONG_PTR exStyle, bool hasOwner, bool iconic, LONG width, LONG height)

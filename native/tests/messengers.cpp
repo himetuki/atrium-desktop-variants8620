@@ -416,6 +416,16 @@ TEST(MessengersTest, WpnWatcherHelpers)
     EXPECT_EQ(NextWpnWaitMs(10000, false, false, 0, 9000, false), kWpnNoWatchPollMs - 1000) << "#246: inactive watch uses 15s fallback";
 }
 
+TEST(MessengersTest, SecondToastDuringSelfEcho)
+{
+    const ULONGLONG first = 10000, until = first + kWpnSelfEchoMs;
+    const auto due = WpnChangeDeadline(first + 1000, until, 0);
+    EXPECT_EQ(due, until);
+    EXPECT_EQ(NextWpnWaitMs(first + 1000, true, true, due, first, true), 1000u);
+    EXPECT_EQ(WpnChangeDeadline(until - 10, until, due), due);
+    EXPECT_EQ(WpnChangeDeadline(first + 3000, until, 0), first + 3000 + kWpnDebounceMs);
+}
+
 TEST(MessengersTest, WpnToastSignaturePrecheck)
 {
     wchar_t tempDir[MAX_PATH] = {};

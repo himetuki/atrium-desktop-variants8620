@@ -728,7 +728,7 @@ void DesktopWidgets::Restack()
     RECT unionRect{};
     bool haveRect = false;
     for (auto& w : widgets_) {
-        if (!w->surface || !w->surface->Visible())
+        if (!ShouldStayVisible(*w))
             continue;
         hwnds.push_back(w->surface->Hwnd());
         if (const WidgetDisplay* d = FindDisplay(w->display)) {
@@ -767,6 +767,11 @@ void DesktopWidgets::Restack()
     DWORD swpErr = 0;
     bool restoredVisibility = false;
     ApplyWidgetZOrder(hwnds, plan, topmostFloor_, swpErr, &restoredVisibility);
+    if (restoredVisibility) {
+        for (auto& w : widgets_)
+            if (ShouldStayVisible(*w))
+                w->surface->Invalidate();
+    }
     if (transition || plan.showDesktop || swpErr != 0 || restoredVisibility)
         LogRestackAnomaly(plan, fg, swpErr, transition, restoredVisibility);
     if (!plan.desktopRaised && !plan.sentinelAtBottom)
@@ -810,7 +815,8 @@ void DesktopWidgets::OnHostTimer(WPARAM timerId)
     switch (timerId) {
     case kTickTimer: Tick(); break;
     case kSafetyTimer:
-        if (std::exchange(safetyDirty_, false) || wasShowDesktop_)
+        if (std::exchange(safetyDirty_, false) || wasShowDesktop_ ||
+            std::ranges::any_of(widgets_, [this](const auto& w) { return NeedsVisibilityRestore(*w); }))
             Restack();
         break;
     case kRestackFollowupTimer:

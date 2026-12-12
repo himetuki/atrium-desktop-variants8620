@@ -307,13 +307,6 @@ public:
         return out;
     }
 
-    // Clear directory notifications generated synchronously while GetNotificationsAsync was running.
-    void DrainPending()
-    {
-        for (int i = 0; i < 8 && Active() && WaitForSingleObject(event_, 0) == WAIT_OBJECT_0; ++i)
-            (void)ConsumeChanged();
-    }
-
 private:
     bool Reissue()
     {
@@ -429,7 +422,6 @@ private:
         recentForeground_.clear();
         hasActiveToast_ = false;
         pendingPollAt_ = 0;
-        pendingRescan_ = false;
         lastToastSig_.reset();
         first_ = true;
     }
@@ -437,39 +429,41 @@ private:
     void ExecutePoll(bool triggeredByDir)
     {
         pendingPollAt_ = 0;
-        pendingRescan_ = false;
         try {
-            if (!first_ && !dbPath_.empty()) {
-                if (const auto preSig = ReadWpnToastSignature(dbPath_); preSig && lastToastSig_ && *preSig == *lastToastSig_) {
-                    if (always_.load(std::memory_order_relaxed))
-                        RecordForegroundApp(recentForeground_, GetTickCount64());
-                    const ULONGLONG nowTick = GetTickCount64();
-                    if (!triggeredByDir && nowTick - lastAccessCheckAt_ >= kWpnIdleFallbackMs) {
-                        lastAccessCheckAt_ = nowTick;
-                        if (const auto nowAccess = listener_.GetAccessStatus(); nowAccess != wunm::UserNotificationListenerAccessStatus::Allowed) {
-                            HandleAccessLost(nowAccess);
-                            return;
-                        }
+            const auto preSig = ReadWpnToastSignature(dbPath_);
+            if (!first_ && preSig && lastToastSig_ && *preSig == *lastToastSig_) {
+                if (always_.load(std::memory_order_relaxed))
+                    RecordForegroundApp(recentForeground_, GetTickCount64());
+                const ULONGLONG nowTick = GetTickCount64();
+                if (!triggeredByDir && nowTick - lastAccessCheckAt_ >= kWpnIdleFallbackMs) {
+                    lastAccessCheckAt_ = nowTick;
+                    if (const auto nowAccess = listener_.GetAccessStatus(); nowAccess != wunm::UserNotificationListenerAccessStatus::Allowed) {
+                        HandleAccessLost(nowAccess);
+                        return;
                     }
-                    lastPollAt_ = nowTick;
-                    failures_ = 0;
-                    return;
                 }
+                lastPollAt_ = nowTick;
+                failures_ = 0;
+                return;
             }
             if (const auto nowAccess = listener_.GetAccessStatus(); nowAccess != wunm::UserNotificationListenerAccessStatus::Allowed) {
                 HandleAccessLost(nowAccess);
                 return;
             }
+            const int before = posted_;
             const PollOutcome outcome = PollOnce(listener_, notify_, msg_, seen_, first_, always_.load(std::memory_order_relaxed), recentForeground_, posted_);
             if (outcome.accessLost) {
                 HandleAccessLost(outcome.accessStatus);
                 return;
             }
-            watcher_.DrainPending();
+            // Leave changes during the read queued. The signature check filters our own writes
+            // without losing a toast that arrived after GetNotificationsAsync took its snapshot.
             first_ = false;
             failures_ = 0;
             hasActiveToast_ = outcome.hasActiveToast;
-            lastToastSig_ = !dbPath_.empty() ? ReadWpnToastSignature(dbPath_) : std::nullopt;
+            lastToastSig_ = preSig;
+            // When the database cannot be read, stop self-triggered reads after one check with no new cards.
+            ignoreEcho_ = !preSig && triggeredByDir && posted_ == before;
             const ULONGLONG afterPoll = GetTickCount64();
             lastPollAt_ = afterPoll;
             lastAccessCheckAt_ = afterPoll;
@@ -509,12 +503,11 @@ private:
             return;
         const WatchEvent ev = watcher_.ConsumeChanged();
         const ULONGLONG now = GetTickCount64();
-        if (ev == WatchEvent::Overflow && !pendingRescan_) {
-            pendingRescan_ = true;
-            pendingPollAt_ = std::max(now + kWpnDebounceMs, suppressDirUntil_);
-        } else if (ev == WatchEvent::DbChanged && now >= suppressDirUntil_ && pendingPollAt_ == 0) {
-            pendingPollAt_ = now + kWpnDebounceMs;
-        }
+        if (ev == WatchEvent::None)
+            return;
+        if (ignoreEcho_ && now < suppressDirUntil_)
+            return;
+        pendingPollAt_ = WpnChangeDeadline(now, suppressDirUntil_, pendingPollAt_);
     }
 
     void PublishAccess(bool allowed)
@@ -540,12 +533,12 @@ private:
     std::vector<ForegroundApp> recentForeground_;
     bool first_ = true;
     bool hasActiveToast_ = false;
-    bool pendingRescan_ = false;
     ULONGLONG pendingPollAt_ = 0;
     int posted_ = 0;
     int failures_ = 0; // reads failed in a row: the next waits WpnFailureBackoffMs
     ULONGLONG lastPollAt_ = 0;
     ULONGLONG suppressDirUntil_ = 0;
+    bool ignoreEcho_ = false;
     ULONGLONG lastAccessCheckAt_ = GetTickCount64();
     ULONGLONG lastWatchRetryAt_ = lastAccessCheckAt_;
 };
