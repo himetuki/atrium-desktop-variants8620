@@ -327,6 +327,21 @@ TEST(MessengersTest, WeChatThrottle)
     }
 }
 
+TEST(MessengersTest, TraeCnNoticeReusesProjectWindow)
+{
+    const auto id = FoldCase(L"ByteDance.TraeCN");
+    const bool match = NoticeMatchesExecutable(id, LR"(C:\Apps\Trae CN\Trae CN.exe)");
+    ASSERT_TRUE(match);
+    EXPECT_EQ(ChooseNoticeAppRoute({.hasAppWindow = match}, id), NoticeAppRoute::ShowAppWindow);
+    EXPECT_EQ(ChooseNoticeAppRoute({.hasTrayIcon = true, .trayFlashing = true, .hasAppWindow = match}, id), NoticeAppRoute::ShowAppWindow);
+    EXPECT_EQ(ChooseNoticeAppRoute({.hasMatchingTitleWindow = true, .hasAppWindow = match}, id), NoticeAppRoute::ActivateTitleWindow);
+    EXPECT_EQ(ChooseNoticeAppRoute({.hasTrayIcon = true}, id), NoticeAppRoute::ClickTrayIcon);
+    EXPECT_EQ(ChooseNoticeAppRoute({}, id), NoticeAppRoute::ShellOpen);
+    EXPECT_FALSE(NoticeMatchesExecutable(id, L"Trae.exe"));
+    EXPECT_FALSE(NoticeMatchesExecutable(L"other.traecn", L"Trae CN.exe"));
+    EXPECT_TRUE(NoticeMatchesExecutable(L"hyperdown", L"Hyperdown.exe"));
+}
+
 TEST(MessengersTest, NoticeRouting)
 {
     EXPECT_TRUE(ChooseNoticeAppRoute({true, true, true, true, true, true}) == NoticeAppRoute::ActivateTitleWindow &&

@@ -20,6 +20,8 @@ namespace atrium {
 
 namespace {
 
+constexpr std::wstring_view kTraeCnId = L"bytedance.traecn";
+
 std::wstring StemOf(const std::wstring& s)
 {
     std::wstring v = FoldCase(s);
@@ -94,11 +96,7 @@ std::optional<TrayIcon> TrayIconOf(const TrayModel* tray, const Notice& n, bool 
 bool SameAppItem(const TaskItem& t, const PinnedApp& pin, const std::wstring& key, Messenger m, const TaskModel* tasks)
 {
     if (!key.empty() && (t.key == key || (!pin.aumid.empty() && FoldCase(pin.aumid) == key) || (!pin.path.empty() && FoldCase(pin.path) == key) ||
-                         (tasks && FoldCase(tasks->FileLocation(t.key)) == key)))
-        return true;
-    // A bare AUMID that only names the app ("Hyperdown"), from a portable app with no Start menu
-    // shortcut to launch it by (#367): its running program file has that name.
-    if (!key.empty() && key.find_first_of(L"\\/!") == std::wstring::npos && tasks && StemOf(tasks->FileLocation(t.key)) == key)
+                         (tasks && NoticeMatchesExecutable(key, tasks->FileLocation(t.key)))))
         return true;
     const std::wstring aumid = FoldCase(!pin.aumid.empty() ? pin.aumid : t.key);
     return m != Messenger::None && (MessengerOfProgram(pin.path) == m || MessengerOfProgram(t.key) == m || MessengerOfNotice(L"windows", t.name, aumid) == m ||
@@ -161,7 +159,24 @@ bool ShouldOpenSystemNotificationCenter(std::wstring_view source, std::wstring_v
     return folded.find(L"screensketch") != std::wstring::npos || folded.find(L"screenclippinghost") != std::wstring::npos;
 }
 
-NoticeAppRoute ChooseNoticeAppRoute(const NoticeAppRouteInput& in)
+bool NoticeMatchesExecutable(std::wstring_view foldedAppId, const std::wstring& exe)
+{
+    if (foldedAppId.empty() || exe.empty())
+        return false;
+    const auto path = FoldCase(exe);
+    if (path == foldedAppId)
+        return true;
+    if (foldedAppId.find_first_of(L"\\/!") != std::wstring_view::npos)
+        return false;
+    // Portable apps may use the executable stem (#367). TRAE CN's toast ID differs
+    // from the running program and its project window may have no AppID (#305).
+    const std::wstring_view file = PathFindFileNameW(path.c_str());
+    if (foldedAppId == kTraeCnId && file == L"trae cn.exe")
+        return true;
+    return (file.ends_with(L".exe") ? file.substr(0, file.size() - 4) : file) == foldedAppId;
+}
+
+NoticeAppRoute ChooseNoticeAppRoute(const NoticeAppRouteInput& in, std::wstring_view foldedAppId)
 {
     if (in.openSystemNotificationCenter)
         return NoticeAppRoute::OpenSystemNotificationCenter;
@@ -169,6 +184,8 @@ NoticeAppRoute ChooseNoticeAppRoute(const NoticeAppRouteInput& in)
         return NoticeAppRoute::ActivateTitleWindow;
     if (in.isWeChatChat)
         return NoticeAppRoute::WeChatOpenChat;
+    if (in.hasAppWindow && foldedAppId == kTraeCnId)
+        return NoticeAppRoute::ShowAppWindow;
     if (in.hasTrayIcon && (in.trayFlashing || !in.hasAppWindow))
         return NoticeAppRoute::ClickTrayIcon;
     return in.hasAppWindow ? NoticeAppRoute::ShowAppWindow : (in.isPackagedAumid ? NoticeAppRoute::ActivateAumid : NoticeAppRoute::ShellOpen);
@@ -261,7 +278,8 @@ bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n)
                                                                       exactTarget;
     const bool openSystemCenter = ShouldOpenSystemNotificationCenter(n.source, n.appId.empty() ? aumid : n.appId);
     switch (ChooseNoticeAppRoute({titleHwnd != nullptr, n.source == L"wechat" && (n.title != Tr(L"New message") || !n.body.empty()), trayIcon.has_value(),
-                                  trayIcon && trayIcon->flashing, !appTaskKey.empty(), aumid.find(L'!') != std::wstring::npos, openSystemCenter})) {
+                                  trayIcon && trayIcon->flashing, !appTaskKey.empty(), aumid.find(L'!') != std::wstring::npos, openSystemCenter},
+                                 foldedAumid)) {
     case NoticeAppRoute::OpenSystemNotificationCenter: SendWinShortcut('N'); return true;
     case NoticeAppRoute::ActivateTitleWindow: TaskModel::ActivateWindow(titleHwnd); return true;
     case NoticeAppRoute::WeChatOpenChat: ActivateWeChatChat(env, n, aumid, appTaskKey, allowPidFallback, trayIcon); return true;
