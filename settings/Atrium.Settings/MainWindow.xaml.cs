@@ -406,6 +406,7 @@ public sealed partial class MainWindow : Window, IDisposable
         MoonriseSwitch.IsOn = CurrentSettings.Moonrise;
         MoonriseGameHideSwitch.IsOn = CurrentSettings.MoonriseGameHide;
         MoonClickThroughSwitch.IsOn = CurrentSettings.MoonClickThrough;
+        MoonNoAutoFallSwitch.IsOn = CurrentSettings.MoonNoAutoFall;
         (CurrentSettings.MoonQuality switch
         {
             "best" => MoonQualityBest,
@@ -556,7 +557,12 @@ public sealed partial class MainWindow : Window, IDisposable
     });
 
     private void OnMoonriseToggled(object sender, RoutedEventArgs e) => Set(s => s.Moonrise = MoonriseSwitch.IsOn);
-    private void OnMoonriseGameHideToggled(object sender, RoutedEventArgs e) => Set(s => s.MoonriseGameHide = MoonriseGameHideSwitch.IsOn);
+    private void OnMoonriseGameHideToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        Set(s => s.MoonriseGameHide = MoonriseGameHideSwitch.IsOn);
+    }
+    private void OnMoonNoAutoFallToggled(object sender, RoutedEventArgs e) => Set(s => s.MoonNoAutoFall = MoonNoAutoFallSwitch.IsOn);
     private void OnMoonClickThroughToggled(object sender, RoutedEventArgs e) => Set(s => s.MoonClickThrough = MoonClickThroughSwitch.IsOn);
     private void OnMoonQualityChecked(object sender, RoutedEventArgs e)
     {
@@ -879,6 +885,7 @@ public sealed partial class MainWindow : Window, IDisposable
             CurrentSettings.Moonrise = d.Moonrise;
             CurrentSettings.MoonriseGameHide = d.MoonriseGameHide;
             CurrentSettings.MoonClickThrough = d.MoonClickThrough;
+            CurrentSettings.MoonNoAutoFall = d.MoonNoAutoFall;
             CurrentSettings.MoonQuality = d.MoonQuality;
             CurrentSettings.MoonEdge = d.MoonEdge;
         }

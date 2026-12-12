@@ -103,6 +103,7 @@ internal sealed partial class BarSettings
             ["moonrise"] = Moonrise,
             ["moonriseGameHide"] = MoonriseGameHide,
             ["moonClickThrough"] = MoonClickThrough,
+            ["moonNoAutoFall"] = MoonNoAutoFall,
             ["moonQuality"] = MoonQuality,
             ["moonEdge"] = MoonEdge,
             ["barBadges"] = BarBadges,
@@ -316,6 +317,7 @@ internal sealed partial class BarSettings
         s.Moonrise = Flag("moonrise", f.Moonrise);
         s.MoonriseGameHide = Flag("moonriseGameHide", f.MoonriseGameHide);
         s.MoonClickThrough = Flag("moonClickThrough", f.MoonClickThrough);
+        s.MoonNoAutoFall = Flag("moonNoAutoFall", f.MoonNoAutoFall);
         string moonQuality = Str("moonQuality", f.MoonQuality);
         s.MoonQuality = moonQuality is "best" or "none" ? moonQuality : "balanced";
         s.MoonEdge = Str("moonEdge", f.MoonEdge) == "bottom" ? "bottom" : "dock";

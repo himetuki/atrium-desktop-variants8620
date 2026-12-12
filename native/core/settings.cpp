@@ -220,6 +220,7 @@ void ReadModuleSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"moonrise", s.moonrise);
     flag(L"moonriseGameHide", s.moonriseGameHide);
     flag(L"moonClickThrough", s.moonClickThrough);
+    flag(L"moonNoAutoFall", s.moonNoAutoFall);
     if (o.HasKey(L"moonQuality") && o.GetNamedValue(L"moonQuality").ValueType() == json::JsonValueType::String)
         s.moonQuality = std::wstring(o.GetNamedString(L"moonQuality"));
     if (o.HasKey(L"moonEdge") && o.GetNamedValue(L"moonEdge").ValueType() == json::JsonValueType::String)
@@ -526,6 +527,7 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"moonrise", s.moonrise);
     flag(L"moonriseGameHide", s.moonriseGameHide);
     flag(L"moonClickThrough", s.moonClickThrough);
+    flag(L"moonNoAutoFall", s.moonNoAutoFall);
     str(L"moonQuality", s.moonQuality);
     str(L"moonEdge", s.moonEdge);
     flag(L"barBadges", s.barBadges);

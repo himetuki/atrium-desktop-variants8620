@@ -9,10 +9,17 @@
 
 namespace atrium {
 
-enum class BuoyPhase { Hidden, Rise, Interface, Oscillate, Stable, Disappear, Done };
+enum class BuoyPhase { Hidden, Rise, Interface, Oscillate, Stable, LowFloat, Disappear, Done };
 
 struct BuoyTuning {
     float iconSize = 40.0f;       // DIP, the Dock icon itself
+    bool noAutoFall = false;      // setting: stable end enters LowFloat instead of sinking
+    float lowFloatSubmerge = 0.50f;   // fraction of the icon below the waterline
+    float lowFloatIconOpacity = 0.55f;
+    float lowFloatSeaOpacity = 0.60f;
+    float lowFloatPeriod = 0.55f;     // spring response into the low float
+    float lowFloatDamping = 0.82f;
+    float lowFloatSurfacePushScale = 0.20f;
     float draft = 5.0f;           // stable centre below the waterline
     float startDepth = 24.0f;     // extra distance below the screen/sea at start
     double riseMs = 1100.0;
@@ -118,12 +125,12 @@ class BuoyModel {
 public:
     void Begin(double now, uint32_t seed, const BuoyTuning& tuning);
     void Trigger(double now); // a newer notification: extend stable, or restart from below
-    void Dismiss(double now); // click: disappear only while stable
+    void Dismiss(double now); // click: disappear only while stable or low-floating
     BuoyFrame Step(double now, float waveHeight, float waveSlope);
     void Cancel();
 
     bool Running() const { return phase_ != BuoyPhase::Done && phase_ != BuoyPhase::Hidden; }
-    bool Clickable() const { return phase_ == BuoyPhase::Stable; }
+    bool Clickable() const { return phase_ == BuoyPhase::Stable || phase_ == BuoyPhase::LowFloat; }
     BuoyPhase Phase() const { return phase_; }
     const BuoyTuning& GetTuning() const { return tuning_; }
 
@@ -131,6 +138,7 @@ private:
     void Restart(double now);
     void StartSink(double now);
     void StepSink(double now, float dt, BuoyFrame& f);
+    void EnterLowFloat(double now);
     float Half() const { return tuning_.iconSize * 0.5f; }
     float Equilibrium() const { return Half() - tuning_.draft; }
     void EnterStable(double now);

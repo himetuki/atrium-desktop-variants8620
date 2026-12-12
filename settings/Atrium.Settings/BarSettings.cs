@@ -152,6 +152,7 @@ internal sealed partial class BarSettings
     public bool Moonrise { get; set; } = true;         // hidden bar: a buoy rises from the sea
     public bool MoonriseGameHide { get; set; } = true; // hide over a fullscreen game
     public bool MoonClickThrough { get; set; }         // the buoy takes no clicks
+    public bool MoonNoAutoFall { get; set; }           // keep a low-floating buoy until clicked
     public string MoonQuality { get; set; } = "balanced"; // balanced | best | none
     public string MoonEdge { get; set; } = "dock";     // dock (follow the bar) | bottom (fixed)
     public bool BarBadges { get; set; } = true;        // unread count badges on taskbar icons
@@ -310,7 +311,8 @@ internal sealed partial class BarSettings
         NotifyQQ == o.NotifyQQ && NotifyWeCom == o.NotifyWeCom && NotifyDingTalk == o.NotifyDingTalk &&
         AttentionLight == o.AttentionLight && AttentionBounce == o.AttentionBounce &&
         Moonrise == o.Moonrise && MoonriseGameHide == o.MoonriseGameHide &&
-        MoonClickThrough == o.MoonClickThrough && MoonQuality == o.MoonQuality && MoonEdge == o.MoonEdge &&
+        MoonClickThrough == o.MoonClickThrough && MoonNoAutoFall == o.MoonNoAutoFall &&
+        MoonQuality == o.MoonQuality && MoonEdge == o.MoonEdge &&
         BarBadges == o.BarBadges && Bar == o.Bar && Widgets == o.Widgets &&
         WidgetDisplayMode == o.WidgetDisplayMode && WidgetsOnRight == o.WidgetsOnRight && WidgetBackdrop == o.WidgetBackdrop &&
         StageManager == o.StageManager && StageDisplayMode == o.StageDisplayMode && StageOnRight == o.StageOnRight && StageOuterEdge == o.StageOuterEdge &&

@@ -174,6 +174,7 @@ struct Settings {
     bool moonrise = true;
     bool moonriseGameHide = true;
     bool moonClickThrough = false;
+    bool moonNoAutoFall = false;      // keep a clicked-in low-float buoy afloat
     std::wstring moonQuality = L"balanced"; // balanced | best | none
     std::wstring moonEdge = L"dock";        // dock (follow the bar) | bottom (fixed)
     bool barBadges = true;           // unread count badges on taskbar icons

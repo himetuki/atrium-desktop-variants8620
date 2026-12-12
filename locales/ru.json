@@ -1302,6 +1302,11 @@
     "Follow Dock": "Follow Dock",
     "Screen bottom": "Screen bottom",
     "Click through the buoy": "Click through the buoy",
-    "An app's icon rises from a thin sea at the Dock's screen edge like a buoy. Only while the Dock is hidden.": "An app's icon rises from a thin sea at the Dock's screen edge like a buoy. Only while the Dock is hidden."
+    "An app's icon rises from a thin sea at the Dock's screen edge like a buoy. Only while the Dock is hidden.": "An app's icon rises from a thin sea at the Dock's screen edge like a buoy. Only while the Dock is hidden.",
+    "Keep the buoy afloat": "Keep the buoy afloat",
+    "Keep the Moonrise buoy afloat": "Keep the Moonrise buoy afloat",
+    "After the stable float the icon rests half-submerged, faintly visible, until you click it to open the app.": "After the stable float the icon rests half-submerged, faintly visible, until you click it to open the app.",
+    "Hide the Moonrise buoy over games": "Hide the Moonrise buoy over games",
+    "Uses the same fullscreen-game list and game pause rule as the input method bubble.": "Uses the same fullscreen-game list and game pause rule as the input method bubble."
  }
 }

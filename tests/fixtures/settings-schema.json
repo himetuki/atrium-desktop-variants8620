@@ -102,6 +102,7 @@
     "moonrise": {"type": "bool", "default": true},
     "moonriseGameHide": {"type": "bool", "default": true},
     "moonClickThrough": {"type": "bool", "default": false},
+    "moonNoAutoFall": {"type": "bool", "default": false},
     "moonQuality": {"type": "enum", "default": "balanced", "values": ["balanced", "best", "none"], "fallback": "balanced"},
     "moonEdge": {"type": "enum", "default": "dock", "values": ["dock", "bottom"], "fallback": "dock"},
     "barBadges": {"type": "bool", "default": true},

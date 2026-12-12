@@ -761,6 +761,7 @@ private:
         }
         bool anySolid = false;
         bool anySink = false;
+        bool anyLowFloat = false;
         bool allSinkComplete = true;
         float minSinkProgress = 1.0f;
         for (const auto& m : moons_) {
@@ -772,6 +773,7 @@ private:
                 allSinkComplete = allSinkComplete && m.frame.sinkComplete;
             } else {
                 anySolid = true;
+                anyLowFloat = anyLowFloat || m.frame.phase == BuoyPhase::LowFloat;
             }
         }
         const float cap = std::clamp(config_.buoy.seaFadeOutCap, 0.0f, 1.0f);
@@ -789,6 +791,8 @@ private:
                 seaAlpha *= 1.0f - cap * minSinkProgress;
             }
         }
+        if (anyLowFloat)
+            seaAlpha *= std::clamp(config_.buoy.lowFloatSeaOpacity, 0.0f, 1.0f);
         return std::clamp(seaAlpha, 0.0f, 1.0f);
     }
 

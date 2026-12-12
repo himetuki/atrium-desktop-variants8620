@@ -782,8 +782,13 @@
                                                   Toggled="OnMoonriseToggled" Flat="True"
                                                   Note="An app's icon rises from a thin sea at the Dock's screen edge like a buoy. Only while the Dock is hidden." />
                                 <local:ToggleTile x:Name="MoonriseGameHideSwitch" Title="Hide the buoy over games"
-                                                  SwitchName="Hide the buoy over games"
-                                                  Toggled="OnMoonriseGameHideToggled" Flat="True" />
+                                                  SwitchName="Hide the Moonrise buoy over games"
+                                                  Toggled="OnMoonriseGameHideToggled" Flat="True"
+                                                  Note="Uses the same fullscreen-game list and game pause rule as the input method bubble." />
+                                <local:ToggleTile x:Name="MoonNoAutoFallSwitch" Title="Keep the buoy afloat"
+                                                  SwitchName="Keep the Moonrise buoy afloat"
+                                                  Toggled="OnMoonNoAutoFallToggled" Flat="True"
+                                                  Note="After the stable float the icon rests half-submerged, faintly visible, until you click it to open the app." />
                                 <StackPanel Style="{StaticResource FlatRowStyle}">
                                     <TextBlock Text="Buoy quality" Style="{StaticResource RowTitleStyle}" />
                                     <local:SegmentTrack>

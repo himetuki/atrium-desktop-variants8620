@@ -74,6 +74,8 @@ void BuoyModel::Trigger(double now)
         return;
     if (phase_ == BuoyPhase::Stable) {
         stableEnd_ = std::max(stableEnd_, now + tuning_.holdMs);
+    } else if (phase_ == BuoyPhase::LowFloat) {
+        Restart(now); // a newer notification lifts the low float again
     } else if (phase_ == BuoyPhase::Disappear) {
         Restart(now);
     }
@@ -81,7 +83,7 @@ void BuoyModel::Trigger(double now)
 
 void BuoyModel::Dismiss(double now)
 {
-    if (phase_ != BuoyPhase::Stable)
+    if (phase_ != BuoyPhase::Stable && phase_ != BuoyPhase::LowFloat)
         return;
     StartSink(now);
 }
@@ -91,6 +93,12 @@ void BuoyModel::EnterStable(double now)
     phase_ = BuoyPhase::Stable;
     stableStart_ = now;
     stableEnd_ = now + std::max(0.0, tuning_.holdMs);
+}
+
+void BuoyModel::EnterLowFloat(double now)
+{
+    phase_ = BuoyPhase::LowFloat;
+    stableEnd_ = now;
 }
 
 void BuoyModel::IntegrateRighting(double now, float waveSlope, float dt)
@@ -238,8 +246,22 @@ BuoyFrame BuoyModel::Step(double now, float waveHeight, float waveSlope)
             vel_ = (perp_ - previous) / dt;
         IntegrateRighting(now, waveSlope, dt);
         if (now >= stableEnd_) {
-            StartSink(now);
+            if (tuning_.noAutoFall)
+                EnterLowFloat(now);
+            else
+                StartSink(now);
         }
+        f.phase = phase_;
+    } else if (phase_ == BuoyPhase::LowFloat) {
+        // The low float is a persistent, clickable rest state. Its centre sits
+        // lower by the configured submerged fraction, the icon and sea are
+        // faded by their configured opacities, and it never times out.
+        const float lowBase = half * (1.0f - 2.0f * std::clamp(tuning_.lowFloatSubmerge, 0.0f, 1.0f));
+        const float target = lowBase + tuning_.waveCoupling * waveHeight;
+        vel_ = Spring(perp_, vel_, target, tuning_.lowFloatPeriod, tuning_.lowFloatDamping, dt);
+        perp_ += vel_ * dt;
+        IntegrateRighting(now, waveSlope, dt);
+        f.opacity = std::clamp(tuning_.lowFloatIconOpacity, 0.0f, 1.0f);
         f.phase = phase_;
     } else if (phase_ == BuoyPhase::Disappear) {
         StepSink(now, dt, f);
@@ -255,13 +277,15 @@ BuoyFrame BuoyModel::Step(double now, float waveHeight, float waveSlope)
     f.scale = f.scale;
     f.opacity = f.opacity;
     f.angle = angle_;
-    f.clickable = phase_ == BuoyPhase::Stable;
+    f.clickable = phase_ == BuoyPhase::Stable || phase_ == BuoyPhase::LowFloat;
     f.contact = true; // submerged contact is active from the start
     f.contactDepth = std::clamp((half - perp_) / std::max(1.0f, 2.0f * half), 0.0f, 1.0f);
     const float speedN = std::clamp(vel_ / std::max(1.0f, tuning_.surfacePushSpeed), -1.0f, 1.0f);
     float push = tuning_.surfacePushGain * speedN * (tuning_.iconSize / 40.0f);
     if (phase_ == BuoyPhase::Stable)
         push *= tuning_.surfacePushStableScale;
+    else if (phase_ == BuoyPhase::LowFloat)
+        push *= tuning_.lowFloatSurfacePushScale;
     else if (phase_ == BuoyPhase::Rise)
         push *= 0.6f;
     else if (phase_ == BuoyPhase::Disappear)

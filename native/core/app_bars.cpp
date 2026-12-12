@@ -101,6 +101,7 @@ void ApplyMoonriseSettings(const Settings& s)
         return;
     }
     MoonConfig config;
+    config.buoy.noAutoFall = s.moonNoAutoFall;
     config.buoy.maxFps = 60;
     if (s.moonQuality == L"best") {
         config.sea.samples = 72;
