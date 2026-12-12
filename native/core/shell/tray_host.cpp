@@ -34,6 +34,7 @@ constexpr UINT_PTR kPopupTimer = 3;     // the dwell before a popup request (NIN
 constexpr UINT kPopupMs = 500;
 constexpr UINT_PTR kRecollectTimer = 4; // after Explorer's own TaskbarCreated, the host's
 constexpr UINT kRecollectMs = 1500;
+constexpr UINT_PTR kRestoreTimer = 5;
 constexpr DWORD kForwardMs = 4000;      // as long as an app waits for Explorer anyway
 constexpr uint64_t kImageBase = 1ull << 62; // apart from TrayModel's own picture versions
 constexpr wchar_t kTaskband[] = L"TaskbandHWND"; // Explorer's MSTaskSwWClass, on its Shell_TrayWnd
@@ -55,6 +56,36 @@ DWORD PidOf(HWND h)
     if (h)
         GetWindowThreadProcessId(h, &pid);
     return pid;
+}
+
+tray::TrayRestore HiddenMaximizedWindow(DWORD pid)
+{
+    HWND window = nullptr;
+    while ((window = FindWindowExW(nullptr, window, L"Chrome_WidgetWin_1", nullptr))) {
+        if (PidOf(window) != pid || IsWindowVisible(window) || !IsZoomed(window))
+            continue;
+        MONITORINFO display{sizeof(display)};
+        RECT bounds{};
+        if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &display) && display.rcWork.top > display.rcMonitor.top &&
+            GetWindowRect(window, &bounds) && EqualRect(&bounds, &display.rcWork))
+            return {window, pid, bounds, GetTickCount64() + 500};
+    }
+    return {};
+}
+
+void CorrectTrayRestore(const tray::TrayRestore& restore)
+{
+    const HWND window = restore.window;
+    if (GetForegroundWindow() != window || PidOf(window) != restore.pid || !IsZoomed(window))
+        return;
+    MONITORINFO display{sizeof(display)};
+    RECT current{};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &display) || !GetWindowRect(window, &current) ||
+        !restore.NeedsCorrection(display, current))
+        return;
+    const RECT& r = restore.work;
+    if (SetWindowPos(window, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS | SWP_FRAMECHANGED))
+        Log(L"tray host: requested work-area restore for %p", window);
 }
 
 void QueryOwnerIdentity(HWND hwnd, DWORD& pidOut, std::wstring& exeOut, std::wstring& familyOut)
@@ -136,6 +167,7 @@ TrayHost::TrayHost(HWND notify, UINT msg, DWORD readyWaitMs, DWORD startDelayMs,
       taskbarCreated_(RegisterWindowMessageW(L"TaskbarCreated")),
       quit_(RegisterWindowMessageW(L"Atrium.TrayHost.Quit")),
       hover_(RegisterWindowMessageW(L"Atrium.TrayHost.Hover")),
+      checkRestore_(RegisterWindowMessageW(L"Atrium.TrayHost.CheckRestore")),
       ready_(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
       stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 {
@@ -307,6 +339,18 @@ void TrayHost::OnTimer(HWND h, WPARAM w)
         }
         const ULONGLONG now = GetTickCount64();
         ArmKeepTimer(h, ShouldRunKeepTimer(now, dirty_.load(), hasFlashing, yieldPolicy_.Reason(), broadcastAt_));
+    } else if (w == kRestoreTimer) {
+        tray::TrayRestore pending;
+        {
+            std::lock_guard g(mutex_);
+            pending = restore_;
+            if (pending.window && GetTickCount64() <= pending.until && (!IsWindowVisible(pending.window) || GetForegroundWindow() != pending.window))
+                return;
+            restore_ = {};
+        }
+        KillTimer(h, kRestoreTimer);
+        if (pending.window && GetTickCount64() <= pending.until)
+            CorrectTrayRestore(pending);
     } else if (w == kPruneTimer) {
         Prune();
         KeepFirst();
@@ -343,6 +387,10 @@ LRESULT TrayHost::Message(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (m == quit_ && InSendMessageEx(nullptr) == ISMEX_NOSEND) // posted by ~TrayHost
         return RemovePropW(h, kTaskband), DestroyWindow(h), 0;
+    if (m == checkRestore_) {
+        SetTimer(h, kRestoreTimer, 50, nullptr);
+        return 0;
+    }
     if (m == hover_) {
         std::wstring key;
         POINT at{};
@@ -798,6 +846,7 @@ HostSendStatus TrayHost::Send(const std::wstring& key, tray::HostAction action, 
     const bool click = action != tray::HostAction::HoverIn && action != tray::HostAction::PopupOpen && action != tray::HostAction::PopupClose;
     HWND hwnd = nullptr;
     UINT uid = 0, callback = 0, version = 0;
+    bool checkPlacement = false;
     DWORD pid = 0;
     {
         std::lock_guard g(mutex_);
@@ -805,6 +854,8 @@ HostSendStatus TrayHost::Send(const std::wstring& key, tray::HostAction action, 
         if (it == icons_.end())
             return HostSendStatus::NotSent;
         hwnd = it->second.hwnd, uid = it->second.uid, callback = it->second.callback, version = it->second.version, pid = it->second.pid;
+        checkPlacement = (action == tray::HostAction::Left || action == tray::HostAction::Double || action == tray::HostAction::Open) &&
+                         wcscmp(PathFindFileNameW(it->second.exe.c_str()), L"chatgpt.exe") == 0;
         if (click)
             clickedKey_ = key, clicked_ = tray::CellOrBox(cell, at);
     }
@@ -816,6 +867,7 @@ HostSendStatus TrayHost::Send(const std::wstring& key, tray::HostAction action, 
     const std::vector<UINT> seq = tray::CallbackSequence(action, version);
     if (seq.empty())
         return HostSendStatus::NotSent;
+    const auto before = checkPlacement ? HiddenMaximizedWindow(pid) : tray::TrayRestore{};
     size_t sentCount = 0;
     for (UINT notification : seq) {
         WPARAM wp = 0;
@@ -826,6 +878,11 @@ HostSendStatus TrayHost::Send(const std::wstring& key, tray::HostAction action, 
         ++sentCount;
     }
     const HostSendStatus status = sentCount == 0 ? HostSendStatus::NotSent : sentCount == seq.size() ? HostSendStatus::Sent : HostSendStatus::Partial;
+    if (before.window && status == HostSendStatus::Sent) {
+        std::lock_guard g(mutex_);
+        restore_ = before;
+        PostMessageW(window_.load(), checkRestore_, 0, 0);
+    }
     if (click)
         Log(L"tray host: %s on %s v%u -> %s", tray::TrayActionName(action), key.c_str(), version,
             status == HostSendStatus::Sent    ? L"sent" :

@@ -12,6 +12,18 @@ using namespace atrium::tray;
 
 namespace {
 
+TEST(TrayProtocolTest, RestoreOnlyWhenMaximizedWindowSpillsOverMenuBar)
+{
+    const MONITORINFO display{sizeof(MONITORINFO), {0, 0, 3200, 2000}, {0, 42, 3200, 2000}};
+    const TrayRestore before{nullptr, 0, display.rcWork};
+    EXPECT_TRUE(before.NeedsCorrection(display, RECT{-11, -11, 3211, 2011}));
+    EXPECT_FALSE(before.NeedsCorrection(display, display.rcWork));
+    EXPECT_FALSE(before.NeedsCorrection(display, RECT{-11, 31, 3211, 2011}));
+    EXPECT_FALSE(before.NeedsCorrection(display, RECT{0, 0, 1600, 2000}));
+    const TrayRestore fullscreen{nullptr, 0, display.rcMonitor};
+    EXPECT_FALSE(fullscreen.NeedsCorrection(display, display.rcMonitor));
+}
+
 TEST(TrayProtocolTest, CallbackSequencesAndEncoding)
 {
     using V = std::vector<UINT>;

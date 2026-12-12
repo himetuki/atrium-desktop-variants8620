@@ -199,6 +199,22 @@ struct HostIcon {
 
 namespace tray {
 
+// ChatGPT can show its hidden maximized window over the whole monitor on a tray
+// click. Only put back a known work-area placement on the same display.
+struct TrayRestore {
+    HWND window = nullptr;
+    DWORD pid = 0;
+    RECT work{};
+    ULONGLONG until = 0;
+
+    bool NeedsCorrection(const MONITORINFO& display, const RECT& current) const
+    {
+        const RECT& screen = display.rcMonitor;
+        return EqualRect(&work, &display.rcWork) && work.top > screen.top && current.left <= screen.left && current.top <= screen.top &&
+               current.right >= screen.right && current.bottom >= screen.bottom;
+    }
+};
+
 inline bool ShouldQueryHostOwnerIdentity(bool exists, HWND iconHwnd, DWORD iconPid, const std::wstring& iconExe, HWND msgHwnd, DWORD livePid)
 {
     return msgHwnd != nullptr && livePid != 0 && (!exists || iconHwnd != msgHwnd || iconPid != livePid || iconExe.empty());
@@ -450,7 +466,7 @@ private:
     DWORD startDelayMs_ = 0;
     std::function<void()> onYieldChange_;
     std::function<void()> onIconsChange_;
-    UINT taskbarCreated_ = 0, quit_ = 0, hover_ = 0;
+    UINT taskbarCreated_ = 0, quit_ = 0, hover_ = 0, checkRestore_ = 0;
     HANDLE ready_ = nullptr, stop_ = nullptr;
     std::atomic<HWND> window_{nullptr};
     std::atomic_bool dirty_ = false;   // changed since the last notice (posted at most every 100 ms)
@@ -459,6 +475,7 @@ private:
     std::atomic_bool stopping_ = false; // going: no longer moves itself in front
     std::thread thread_;
     mutable std::mutex mutex_;
+    tray::TrayRestore restore_;
     std::map<std::wstring, HostIcon> icons_;
     uint64_t nextAdded_ = 0, nextImage_ = 0;
     RECT anchor_{}, clicked_{}, hovered_{};
