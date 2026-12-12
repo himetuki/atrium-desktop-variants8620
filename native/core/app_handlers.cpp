@@ -36,6 +36,7 @@
 #include <appmodel.h>
 #include <dbt.h>
 #include <windowsx.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <cmath>
@@ -619,6 +620,14 @@ void HandleUsbMessage()
 
 bool HandleHostTimer(HWND h, WPARAM w)
 {
+    if (w == kCaptureResumeTimer) {
+        KillTimer(h, kCaptureResumeTimer);
+        if (g_app.bar && g_app.displaysReady) {
+            Log(L"core: refreshing capture after resume or unlock");
+            ForBars([](Bar& bar) { bar.RestartCapture(); });
+        }
+        return true;
+    }
     if (w == kReadyTimer)
         return TrySignalReadyEvent(h), true;
     if (w == kStatusTimer) {
@@ -740,6 +749,7 @@ void HandleEndSessionMessage(WPARAM w)
 
 void HandleDestroyMessage()
 {
+    WTSUnRegisterSessionNotification(g_app.host);
     g_app.openSettingsQueue.DetachAndClear();
     if (g_app.brightnessNotify)
         UnregisterPowerSettingNotification(g_app.brightnessNotify);
@@ -899,8 +909,15 @@ bool HandleSystemAndLifecycleMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT
     result = 0;
     switch (m) {
     case WM_POWERBROADCAST:
+        if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND)
+            SetTimer(h, kCaptureResumeTimer, 1000, nullptr);
         HandlePowerBroadcast(w, l);
         result = TRUE;
+        return true;
+    case WM_WTSSESSION_CHANGE:
+        // DXGI may still have no outputs on the lock screen when the resume timer fires (#425).
+        if (w == WTS_SESSION_UNLOCK)
+            SetTimer(h, kCaptureResumeTimer, 1000, nullptr);
         return true;
     case WM_DEVICECHANGE:
         if (HandleDeviceBroadcast(w, l)) {

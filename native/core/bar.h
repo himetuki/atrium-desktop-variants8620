@@ -108,6 +108,11 @@ public:
     // Topology, resolution or work-area changed. A work area alone (Windows' taskbar shown or
     // hidden) keeps the renderer: rebuilding it leaves the glass without a backdrop for a while.
     void RefreshDisplays(bool workAreaOnly = false);
+    void RestartCapture()
+    {
+        ++displayGeneration_;
+        Publish(false);
+    }
     void OnTaskbarCreated();
     bool DesktopBackdropPaused() const { return desktopBackdropPaused_.load(std::memory_order_acquire); }
     void SetDesktopBackdropPaused(bool paused);

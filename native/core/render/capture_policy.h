@@ -58,7 +58,7 @@ public:
                 retryBackoffMs_ = kRetryBackoffMs;
             }
         }
-        if (elsewhere_ && (monitorId != elsewhereMonitor_ || captureGeneration != elsewhereGeneration_)) {
+        if (duplicationFailed_ && (monitorId != failedMonitor_ || captureGeneration != failedGeneration_)) {
             elsewhere_ = false;
             if (!blackEscalated_) {
                 duplicationFailed_ = false;
@@ -86,10 +86,10 @@ public:
                                   unsigned captureGeneration = 0)
     {
         duplicationFailed_ = true;
+        failedMonitor_ = monitorId;
+        failedGeneration_ = captureGeneration;
         if (reason == DuplicationFailure::Elsewhere) {
             elsewhere_ = true;
-            elsewhereMonitor_ = monitorId;
-            elsewhereGeneration_ = captureGeneration;
             return;
         }
         elsewhere_ = false;
@@ -102,7 +102,7 @@ public:
     {
         if (!needScreen || remote || !duplicationFailed_ || captureKeepsOwnOut)
             return false;
-        if (elsewhere_ && monitorId == elsewhereMonitor_ && captureGeneration == elsewhereGeneration_)
+        if (elsewhere_ && monitorId == failedMonitor_ && captureGeneration == failedGeneration_)
             return false;
         if (nowMs < duplicationRetryAt_)
             return false;
@@ -200,8 +200,8 @@ private:
     bool elsewhere_ = false;
     bool blackEscalated_ = false;
     bool monitorFailed_ = false;
-    uintptr_t elsewhereMonitor_ = 0;
-    unsigned elsewhereGeneration_ = 0;
+    uintptr_t failedMonitor_ = 0;
+    unsigned failedGeneration_ = 0;
     uintptr_t monitorFailedMonitor_ = 0;
     unsigned monitorFailedGeneration_ = 0;
     uint64_t duplicationRetryAt_ = 0;

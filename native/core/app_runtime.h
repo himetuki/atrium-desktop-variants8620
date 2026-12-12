@@ -61,6 +61,7 @@ inline constexpr UINT_PTR kStatusTimer = 0x52;        // the bar's status icon
 inline constexpr UINT_PTR kTrayFocusTimer = 0x53;     // after a forwarded tray click
 inline constexpr UINT_PTR kReadyTimer = 0x54;         // only during an update startup handshake
 inline constexpr UINT_PTR kDisplaySettleTimer = 0x56; // once more after a display change, the topology settled
+inline constexpr UINT_PTR kCaptureResumeTimer = 0x59;
 inline constexpr UINT_PTR kMessengerTimer = 0x57;     // a chat app's flash: did a card with its text follow?
 inline constexpr UINT_PTR kShellReadyTimer = 0x58;    // signing in: is Explorer's taskbar up yet (WaitForShell)
 inline constexpr ULONGLONG kShellSettledMs = 15000, kShellWaitMs = 60000; // Explorer's taskbar up that long: settled; at most
