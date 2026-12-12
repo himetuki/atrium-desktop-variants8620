@@ -301,8 +301,8 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     m.insetTop = std::max(m.inset + glassRise, m.rise);
 
     m.winW = roomW + 2 * side;
-    m.winH = m.barH + m.insetTop + m.inset;
     const int margin = Px(st.margin, s);
+    m.winH = BarWindowHeight(m.barH, m.insetTop, m.inset, margin);
     // "Always shown": the bar keeps its strip of the screen as an app bar.
     m.reserve = visible_ && st.bar && st.autoHide == L"never" && st.barReserve ? BarReservePx(m.barH, margin) : 0;
     const int ownReserve = appBar_.ReservedOn(target.mon, target.edge);

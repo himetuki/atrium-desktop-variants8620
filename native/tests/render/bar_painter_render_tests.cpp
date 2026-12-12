@@ -407,6 +407,22 @@ TEST_F(BarPainterRenderTest, MagnificationWaveAndTuckedSlideDown)
     EXPECT_GT(MeanAlphaWeightedY(tuckImg), MeanAlphaWeightedY(idleImg) + 10.0);
 }
 
+TEST_F(BarPainterRenderTest, SlideThroughLargeEdgeMargin)
+{
+    BarScene scene = MakeRichScene(BarEdge::Bottom, 1.0f, false);
+    const int height = BarWindowHeight(58, 16, 14, 45);
+    scene.windowH = float(height);
+    InitSurface(kDefaultWidth, height);
+    AdvanceFrames(scene, 1000.0, 50, 16.0);
+    scene.tucked = true;
+    const auto halfway = AdvanceFrames(scene, 2000.0, 11, BarPainter::kSlideOutMs / 20);
+    const auto image = DrawSceneToImage(scene, Ink{0.f, 0.f}, L"12:34", L"04/12", L"large-margin", halfway, true);
+    // #416: the icons must still be visible past the old 14 px shadow boundary.
+    EXPECT_GT(CountNonZeroAlpha(image, PixelRect{0, 74 + 14, kDefaultWidth, 74 + 45}), 0);
+    AdvanceFrames(scene, 2000.0 + BarPainter::kSlideOutMs, 1, 16.0);
+    EXPECT_FLOAT_EQ(painter_->Frame().shape.top, 74.f + 45.f);
+}
+
 TEST_F(BarPainterRenderTest, IconFontAndScale2xHighDpi)
 {
     const wchar_t* const fontFamily = IconFontFamily();

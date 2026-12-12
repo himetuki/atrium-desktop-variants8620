@@ -124,16 +124,20 @@ TEST(BarEdgeTest, BarWindowPlacementCoexistingWithTaskbar)
 
 TEST(BarEdgeTest, BarWindowPlacementMargins)
 {
-    const int winW = 600, barH = 60, insetTop = 18, inset = 14, winH = barH + insetTop + inset;
+    const int winW = 600, barH = 60, insetTop = 18, inset = 14;
 
-    // All four edges with hidden taskbar and margin 0 and 10.
-    for (int margin : {0, 10}) {
+    for (int margin : {0, 10, 14, 45}) {
+        const int winH = BarWindowHeight(barH, insetTop, inset, margin);
         for (BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
             const RECT work = ShortenEdge(kScreen, edge, 48);
             const RECT win = PlaceBarWindow({edge, kScreen, work, winW, winH, barH, margin, insetTop, true, 0});
             const RECT glass = GlassBand(edge, win, winW, insetTop, barH);
             const LONG sign = (edge == BarEdge::Top || edge == BarEdge::Left) ? 1 : -1;
             EXPECT_EQ(OuterEdge(glass, edge), OuterEdge(kScreen, edge) + sign * margin) << "four edges: glass sits margin px from monitor edge";
+            EXPECT_EQ(OuterEdge(win, edge), OuterEdge(kScreen, edge) - sign * std::max(0, inset - margin))
+                << "#416: the slide must reach the screen edge while preserving shadow space";
+            const RECT besideTaskbar = PlaceBarWindow({edge, kScreen, work, winW, winH, barH, margin, insetTop, false, 0});
+            EXPECT_EQ(OuterEdge(besideTaskbar, edge), OuterEdge(work, edge) - sign * std::max(0, inset - margin));
         }
     }
 }
