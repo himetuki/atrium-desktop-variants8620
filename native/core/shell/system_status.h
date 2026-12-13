@@ -59,6 +59,10 @@ void SetVolume(int percent); // 0..100; unmutes above 0
 bool ToggleMute();
 
 enum class PowerAction { Sleep, Hibernate, Restart, Shutdown };
+
+// Ask Windows to prepare a locked session when policy allows it (#433, #450).
+constexpr UINT kRestartFlags = EWX_REBOOT | EWX_ARSO;
+constexpr UINT kShutdownFlags = EWX_POWEROFF | EWX_ARSO;
 enum class HibernateCapability { Direct, NeedsEnable, Unsupported, QueryFailed };
 enum class PowerActionStatus { Ok, Cancelled, ElevationFailed, EnableFailed, HibernateFailed, Unsupported, QueryFailed };
 
