@@ -256,7 +256,8 @@
                             <Grid>
                                 <Canvas x:Name="NotifyBar" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" />
                                 <Canvas x:Name="NotifyCards" HorizontalAlignment="Left" VerticalAlignment="Top">
-                                    <Canvas.Clip><RectangleGeometry x:Name="NotifyPreviewClip" /></Canvas.Clip>                                    <Border x:Name="NotifyBackCard">
+                                    <Canvas.Clip><RectangleGeometry x:Name="NotifyPreviewClip" /></Canvas.Clip>
+                                    <Border x:Name="NotifyBackCard">
                                         <Grid>
                                             <Image x:Name="NotifyBackImage" Stretch="Fill" />
                                             <Canvas x:Name="NotifyBackText" Width="384" Height="112" IsHitTestVisible="False" Visibility="Collapsed">
