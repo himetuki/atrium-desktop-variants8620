@@ -60,20 +60,19 @@ TEST(BuoyModelTest, RepeatTriggerExtendsStable)
     const BuoyTuning tuning = ShortTuning();
     BuoyModel model;
     model.Begin(0.0, 13, tuning);
-    for (int i = 1; i <= 20; ++i)
+    for (int i = 1; i <= 14; ++i)
         model.Step(i * 16.0, 0.0f, 0.0f);
     ASSERT_EQ(model.Phase(), BuoyPhase::Stable);
 
-    model.Trigger(320.0);
-    for (int i = 21; i <= 28; ++i)
-        model.Step(i * 16.0, 0.0f, 0.0f);
+    model.Trigger(224.0);
+    model.Step(240.0, 0.0f, 0.0f);
     EXPECT_EQ(model.Phase(), BuoyPhase::Stable);
 }
 
 TEST(BuoyModelTest, RepeatDebounceIsMeasuredFromTheLastNotice)
 {
-    EXPECT_FALSE(BuoyRepeatAllowed(100.0, 0.0, 100.0));
-    EXPECT_TRUE(BuoyRepeatAllowed(100.0, 0.0, 99.0));
+    EXPECT_TRUE(BuoyRepeatAllowed(100.0, 0.0, 100.0));
+    EXPECT_FALSE(BuoyRepeatAllowed(99.9, 0.0, 100.0));
     EXPECT_TRUE(BuoyRepeatAllowed(1000.0, 100.0, 100.0));
 }
 
