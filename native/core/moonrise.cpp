@@ -512,8 +512,7 @@ private:
         for (int i = 0; i < s.n; ++i) {
             const float along = s.len * (float(i) + 0.5f) / float(s.n);
             const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]),
-                                           SeaPoint(s.len * float(i + 1) / float(s.n), s.edgePerp),
-                                           SeaPoint(s.len * float(i) / float(s.n), s.edgePerp)};
+                                           SeaPoint(s.len * float(i + 1) / float(s.n), s.edgePerp), SeaPoint(s.len * float(i) / float(s.n), s.edgePerp)};
             c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), D2D1::ColorF(0.94f, 0.97f, 1.0f, alpha * SeaEdgeFade(along, s.len)), 0);
         }
     }
@@ -527,17 +526,16 @@ private:
             const float alpha = k == 0 ? 0.30f : 0.145f / float(k);
             for (int i = 0; i < s.n; ++i) {
                 const float p0 = edge_ == MoonEdge::Bottom ? s.perp[i] + band :
-                                edge_ == MoonEdge::Top    ? s.perp[i] - band :
-                                edge_ == MoonEdge::Left   ? s.perp[i] - band :
-                                                            s.perp[i] + band;
+                                 edge_ == MoonEdge::Top    ? s.perp[i] - band :
+                                 edge_ == MoonEdge::Left   ? s.perp[i] - band :
+                                                             s.perp[i] + band;
                 const float p1 = edge_ == MoonEdge::Bottom ? s.perp[i + 1] + band :
-                                edge_ == MoonEdge::Top    ? s.perp[i + 1] - band :
-                                edge_ == MoonEdge::Left   ? s.perp[i + 1] - band :
-                                                            s.perp[i + 1] + band;
+                                 edge_ == MoonEdge::Top    ? s.perp[i + 1] - band :
+                                 edge_ == MoonEdge::Left   ? s.perp[i + 1] - band :
+                                                             s.perp[i + 1] + band;
                 const float along = s.len * (float(i) + 0.5f) / float(s.n);
                 const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]),
-                                               SeaPoint(s.x[i + 1], std::clamp(p1, 0.0f, s.perpExtent)),
-                                               SeaPoint(s.x[i], std::clamp(p0, 0.0f, s.perpExtent))};
+                                               SeaPoint(s.x[i + 1], std::clamp(p1, 0.0f, s.perpExtent)), SeaPoint(s.x[i], std::clamp(p0, 0.0f, s.perpExtent))};
                 c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), D2D1::ColorF(0.96f, 0.99f, 1.0f, alpha * SeaEdgeFade(along, s.len)), 0);
             }
         }
@@ -558,8 +556,7 @@ private:
             const float p1 = std::clamp(s.perp[i + 1] + dir * foamBand, 0.0f, s.perpExtent);
             const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]), SeaPoint(s.x[i + 1], p1), SeaPoint(s.x[i], p0)};
             const float along = s.len * (float(i) + 0.5f) / float(s.n);
-            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4),
-                      D2D1::ColorF(0.90f, 0.98f, 1.0f, std::min(0.85f, f * 1.15f) * SeaEdgeFade(along, s.len)), 0);
+            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), D2D1::ColorF(0.90f, 0.98f, 1.0f, std::min(0.85f, f * 1.15f) * SeaEdgeFade(along, s.len)), 0);
         }
     }
 
