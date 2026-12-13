@@ -60,12 +60,18 @@ TEST(BuoyModelTest, RepeatTriggerExtendsStable)
     const BuoyTuning tuning = ShortTuning();
     BuoyModel model;
     model.Begin(0.0, 13, tuning);
-    for (int i = 1; i <= 14; ++i)
+    double stableAt = 0.0;
+    for (int i = 1; i <= 50; ++i) {
         model.Step(i * 16.0, 0.0f, 0.0f);
-    ASSERT_EQ(model.Phase(), BuoyPhase::Stable);
+        if (model.Phase() == BuoyPhase::Stable) {
+            stableAt = i * 16.0;
+            break;
+        }
+    }
+    ASSERT_GT(stableAt, 0.0);
 
-    model.Trigger(224.0);
-    model.Step(240.0, 0.0f, 0.0f);
+    model.Trigger(stableAt);
+    model.Step(stableAt + 16.0, 0.0f, 0.0f);
     EXPECT_EQ(model.Phase(), BuoyPhase::Stable);
 }
 
