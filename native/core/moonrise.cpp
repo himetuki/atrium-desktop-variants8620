@@ -136,7 +136,7 @@ public:
         const double now = ClockMs();
         for (auto& m : moons_) {
             if (m.key == key) {
-                if (now - m.lastNotice < config_.buoy.repeatDebounceMs)
+                if (!BuoyRepeatAllowed(now, m.lastNotice, config_.buoy.repeatDebounceMs))
                     return; // the first edge and the same physical flash share one event
                 m.lastNotice = now;
                 m.model.Trigger(now);
@@ -201,7 +201,7 @@ public:
         for (auto& m : moons_) {
             if (m.key != key)
                 continue;
-            if (now - m.lastNotice < config_.buoy.repeatDebounceMs)
+            if (!BuoyRepeatAllowed(now, m.lastNotice, config_.buoy.repeatDebounceMs))
                 return true; // the same physical flash; do not count it twice
             m.lastNotice = now;
             m.model.Trigger(now);
@@ -497,15 +497,25 @@ private:
         }
     }
 
+    float SeaEdgeFade(float along, float len) const
+    {
+        const float fade = std::clamp(sea_.Tuning().edgeFade, 0.0f, len * 0.45f);
+        if (fade <= 0.01f)
+            return 1.0f;
+        const float u = std::clamp(std::min(along, len - along) / fade, 0.0f, 1.0f);
+        return u * u * (3.0f - 2.0f * u);
+    }
+
     void DrawSeaBody(Canvas& c, const SeaSamples& s) const
     {
-        std::array<D2D1_POINT_2F, 2 * (MoonSeaModel::kMaxSamples + 1)> poly{};
-        int count = 0;
-        for (int i = 0; i <= s.n; ++i)
-            poly[count++] = SeaPoint(s.x[i], s.perp[i]);
-        for (int i = s.n; i >= 0; --i)
-            poly[count++] = SeaPoint(s.len * float(i) / float(s.n), s.edgePerp);
-        c.Polygon(std::span<const D2D1_POINT_2F>(poly.data(), size_t(count)), D2D1::ColorF(0.94f, 0.97f, 1.0f, sea_.Tuning().glassOpacity), 0);
+        const float alpha = sea_.Tuning().glassOpacity;
+        for (int i = 0; i < s.n; ++i) {
+            const float along = s.len * (float(i) + 0.5f) / float(s.n);
+            const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]),
+                                           SeaPoint(s.len * float(i + 1) / float(s.n), s.edgePerp),
+                                           SeaPoint(s.len * float(i) / float(s.n), s.edgePerp)};
+            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), D2D1::ColorF(0.94f, 0.97f, 1.0f, alpha * SeaEdgeFade(along, s.len)), 0);
+        }
     }
 
     void DrawSeaContours(Canvas& c, const SeaSamples& s) const
@@ -514,19 +524,22 @@ private:
         const int contours = std::clamp(st.contours, 0, 3);
         for (int k = 0; k <= contours; ++k) {
             const float band = 0.55f + 0.80f * float(k);
-            std::array<D2D1_POINT_2F, 2 * (MoonSeaModel::kMaxSamples + 1)> poly{};
-            int count = 0;
-            for (int i = 0; i <= s.n; ++i)
-                poly[count++] = SeaPoint(s.x[i], s.perp[i]);
-            for (int i = s.n; i >= 0; --i) {
-                const float p = edge_ == MoonEdge::Bottom ? s.perp[i] + band :
+            const float alpha = k == 0 ? 0.30f : 0.145f / float(k);
+            for (int i = 0; i < s.n; ++i) {
+                const float p0 = edge_ == MoonEdge::Bottom ? s.perp[i] + band :
                                 edge_ == MoonEdge::Top    ? s.perp[i] - band :
                                 edge_ == MoonEdge::Left   ? s.perp[i] - band :
                                                             s.perp[i] + band;
-                poly[count++] = SeaPoint(s.x[i], std::clamp(p, 0.0f, s.perpExtent));
+                const float p1 = edge_ == MoonEdge::Bottom ? s.perp[i + 1] + band :
+                                edge_ == MoonEdge::Top    ? s.perp[i + 1] - band :
+                                edge_ == MoonEdge::Left   ? s.perp[i + 1] - band :
+                                                            s.perp[i + 1] + band;
+                const float along = s.len * (float(i) + 0.5f) / float(s.n);
+                const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]),
+                                               SeaPoint(s.x[i + 1], std::clamp(p1, 0.0f, s.perpExtent)),
+                                               SeaPoint(s.x[i], std::clamp(p0, 0.0f, s.perpExtent))};
+                c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), D2D1::ColorF(0.96f, 0.99f, 1.0f, alpha * SeaEdgeFade(along, s.len)), 0);
             }
-            const float alpha = k == 0 ? 0.30f : 0.145f / float(k);
-            c.Polygon(std::span<const D2D1_POINT_2F>(poly.data(), size_t(count)), D2D1::ColorF(0.96f, 0.99f, 1.0f, alpha), 0);
         }
     }
 
@@ -544,7 +557,9 @@ private:
             const float p0 = std::clamp(s.perp[i] + dir * foamBand, 0.0f, s.perpExtent);
             const float p1 = std::clamp(s.perp[i + 1] + dir * foamBand, 0.0f, s.perpExtent);
             const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]), SeaPoint(s.x[i + 1], p1), SeaPoint(s.x[i], p0)};
-            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), D2D1::ColorF(0.90f, 0.98f, 1.0f, std::min(0.85f, f * 1.15f)), 0);
+            const float along = s.len * (float(i) + 0.5f) / float(s.n);
+            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4),
+                      D2D1::ColorF(0.90f, 0.98f, 1.0f, std::min(0.85f, f * 1.15f) * SeaEdgeFade(along, s.len)), 0);
         }
     }
 
@@ -566,7 +581,8 @@ private:
             const float p0 = std::clamp(s.perp[i] + dir * st.rainbowThickness, 0.0f, s.perpExtent);
             const float p1 = std::clamp(s.perp[i + 1] + dir * st.rainbowThickness, 0.0f, s.perpExtent);
             const D2D1_POINT_2F quad[4] = {SeaPoint(s.x[i], s.perp[i]), SeaPoint(s.x[i + 1], s.perp[i + 1]), SeaPoint(s.x[i + 1], p1), SeaPoint(s.x[i], p0)};
-            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), hueColor(hue, st.rainbowStrength), 0);
+            const float along = s.len * (float(i) + 0.5f) / float(s.n);
+            c.Polygon(std::span<const D2D1_POINT_2F>(quad, 4), hueColor(hue, st.rainbowStrength * SeaEdgeFade(along, s.len)), 0);
         }
     }
 
@@ -599,7 +615,7 @@ private:
             const float spec = std::pow(ndoth, power);
             if (spec < threshold)
                 continue;
-            const float alpha = std::min(0.82f, strength * spec);
+            const float alpha = std::min(0.82f, strength * spec) * SeaEdgeFade(along, s.len);
             if (alpha <= 0.002f)
                 continue;
             const D2D1_POINT_2F p = SeaPoint(std::clamp(sample.x, 0.0f, s.len), SeaSurfacePerp(sample.height));

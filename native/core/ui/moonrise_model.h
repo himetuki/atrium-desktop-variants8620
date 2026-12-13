@@ -70,6 +70,7 @@ struct MoonSeaTuning {
     // Liquid-glass sea: neutral body, no blue water colour, and a faint flowing
     // rainbow band. Strength is intentionally low to avoid visual noise.
     float glassOpacity = 0.12f;
+    float edgeFade = 40.0f; // DIP at both ends of the sea; 0 disables the soft ends
     float rainbowStrength = 0.055f;
     float rainbowSpeed = 0.10f;
     float rainbowCycles = 1.2f;

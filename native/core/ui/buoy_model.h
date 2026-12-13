@@ -121,6 +121,11 @@ struct BuoyFrame {
     bool sinkComplete = false;
 };
 
+inline bool BuoyRepeatAllowed(double now, double lastNotice, double debounceMs)
+{
+    return now - lastNotice >= debounceMs;
+}
+
 class BuoyModel {
 public:
     void Begin(double now, uint32_t seed, const BuoyTuning& tuning);
