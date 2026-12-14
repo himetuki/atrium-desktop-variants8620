@@ -13,6 +13,7 @@
 #include "icon_image.h"
 #include "motion.h"
 #include "shell/app_catalog.h"
+#include "shell/everything_search.h"
 #include "shell/file_search.h"
 #include "shell/quick_answer.h"
 #include "ui/surface.h"
@@ -46,6 +47,16 @@ public:
     bool Visible() const { return surface_.Visible(); }
     ULONGLONG LastClosed() const { return lastClosed_; }
     void SetRadius(float dip) { radius_ = dip; }
+    // The file backend: an existing Everything install, the AtriumIndexer service, or the
+    // in-process user-folder fallback. Independent switches; Everything never starts a service.
+    struct SearchOptions {
+        bool everything = false;
+        bool indexer = false;
+        std::wstring everythingPath;
+        DWORD everythingTimeoutMs = 5000;
+        bool fallbackUserFolders = true;
+    };
+    void SetSearchOptions(const SearchOptions& options);
     void Refresh(); // the catalog changed: the apps, an icon
     std::function<void()> onEnhance; // the hint under the files: the settings' Spotlight page
 
@@ -156,6 +167,8 @@ private:
     float shownH_ = 0;      // the glass's height, following TargetHeight
     double lastPaint_ = 0;
     std::unique_ptr<filesearch::FileSearch> fileSearch_; // started at the first opening
+    std::unique_ptr<everything::Search> everythingSearch_;
+    SearchOptions searchOptions_{};
     uint32_t fileQuery_ = 0;                             // the search whose answer is wanted
     bool closing_ = false, opened_ = false;
     ULONGLONG lastClosed_ = 0;

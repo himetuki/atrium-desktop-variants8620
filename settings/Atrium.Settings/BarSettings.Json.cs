@@ -55,6 +55,11 @@ internal sealed partial class BarSettings
             ["spotlight"] = Spotlight,
             ["showSpotlight"] = ShowSpotlight,
             ["spotlightShortcut"] = SpotlightShortcut,
+            ["spotlightEverything"] = SpotlightEverything,
+            ["spotlightIndexer"] = SpotlightIndexer,
+            ["spotlightEverythingPath"] = SpotlightEverythingPath,
+            ["spotlightEverythingTimeoutMs"] = SpotlightEverythingTimeoutMs,
+            ["spotlightEverythingFallback"] = SpotlightEverythingFallback,
             ["showNowPlaying"] = ShowNowPlaying,
             ["nowPlayingShowPaused"] = NowPlayingShowPaused,
             ["nowPlayingMotion"] = NowPlayingMotion,
@@ -490,6 +495,7 @@ internal sealed partial class BarSettings
     {
         bool Flag(string k, bool d) => o?[k] is JsonValue v && v.TryGetValue(out bool b) ? b : d;
         string Str(string k, string d) => o?[k] is JsonValue v && v.TryGetValue(out string? t) && t != null ? t : d;
+        double Num(string k, double d) => o?[k] is JsonValue v && v.TryGetValue(out double x) && double.IsFinite(x) ? x : d;
         s.Launchpad = Flag("launchpad", f.Launchpad);
         s.ShowLaunchpad = Flag("showLaunchpad", f.ShowLaunchpad);
         s.LaunchpadMaterial = Str("launchpadMaterial", f.LaunchpadMaterial) == "tint" ? "tint" : "bar";
@@ -504,6 +510,11 @@ internal sealed partial class BarSettings
         s.Spotlight = Flag("spotlight", f.Spotlight);
         s.ShowSpotlight = Flag("showSpotlight", f.ShowSpotlight);
         s.SpotlightShortcut = Str("spotlightShortcut", f.SpotlightShortcut) switch { "ctrl+space" => "ctrl+space", "off" => "off", _ => "alt+space" };
+        s.SpotlightEverything = Flag("spotlightEverything", f.SpotlightEverything);
+        s.SpotlightIndexer = Flag("spotlightIndexer", f.SpotlightIndexer);
+        s.SpotlightEverythingPath = Str("spotlightEverythingPath", f.SpotlightEverythingPath);
+        s.SpotlightEverythingTimeoutMs = Math.Clamp(Num("spotlightEverythingTimeoutMs", f.SpotlightEverythingTimeoutMs), 500, 30000);
+        s.SpotlightEverythingFallback = Str("spotlightEverythingFallback", f.SpotlightEverythingFallback) == "none" ? "none" : "userfolders";
         s.ShowNowPlaying = Flag("showNowPlaying", f.ShowNowPlaying);
         s.NowPlayingShowPaused = Flag("nowPlayingShowPaused", f.NowPlayingShowPaused);
         string motion = Str("nowPlayingMotion", f.NowPlayingMotion);

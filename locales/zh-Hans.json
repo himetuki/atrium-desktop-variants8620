@@ -1337,6 +1337,12 @@
     "CPU, GPU and memory": "CPU、GPU 与内存占用",
     "Show live CPU, GPU and memory usage on the menu bar.": "在菜单栏显示实时 CPU、GPU 与内存占用。",
     "Show app icon": "显示应用图标",
-    "Show the app's icon on the left side of notification cards.": "在通知卡片左侧显示来源应用图标。"
+    "Show the app's icon on the left side of notification cards.": "在通知卡片左侧显示来源应用图标。",
+    "Link with Everything": "与 Everything 联动",
+    "Link Spotlight with Everything": "将聚焦搜索与 Everything 联动",
+    "Use the existing Everything 1.4/1.5 database through its es.exe client. No extra index service is started.": "通过 Everything 1.4/1.5 自带的 es.exe 客户端使用现有数据库，不启动额外的索引服务。",
+    "AtriumIndexer NTFS index service": "AtriumIndexer NTFS 索引服务",
+    "Allow the AtriumIndexer NTFS index service": "允许使用 AtriumIndexer NTFS 索引服务",
+    "Use Atrium's own NTFS index service for Spotlight. Independent of Everything; off by default.": "使用 Atrium 自带的 NTFS 索引服务为聚焦搜索提供文件结果。与 Everything 联动独立，默认关闭。"
  }
 }

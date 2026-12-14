@@ -70,6 +70,7 @@ add_library(atrium_core_lib STATIC
     shell/system_search_scope.cpp
     shell/file_search.cpp
     shell/quick_answer.cpp
+    shell/everything_search.cpp
     shell/system_settings.cpp
     shell/system_settings_index.cpp
     shell/app_catalog_stamp.cpp

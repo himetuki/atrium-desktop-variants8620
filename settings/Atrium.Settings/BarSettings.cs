@@ -86,6 +86,11 @@ internal sealed partial class BarSettings
     public bool ShowSpotlight { get; set; } = true;
     public bool SpotlightOnTaskbar => Spotlight && ShowSpotlight;
     public string SpotlightShortcut { get; set; } = "alt+space"; // alt+space | ctrl+space | off
+    public bool SpotlightEverything { get; set; } // reuse an existing Everything install
+    public bool SpotlightIndexer { get; set; }    // allow AtriumIndexer's NTFS service
+    public string SpotlightEverythingPath { get; set; } = ""; // empty: discover es.exe
+    public double SpotlightEverythingTimeoutMs { get; set; } = 5000;
+    public string SpotlightEverythingFallback { get; set; } = "userfolders"; // userfolders | none
     public bool ShowNowPlaying { get; set; } = true;
     public bool NowPlayingShowPaused { get; set; } = true;
     public string NowPlayingMotion { get; set; } = "normal"; // off | subtle | normal | vivid
@@ -302,6 +307,9 @@ internal sealed partial class BarSettings
         LaunchpadMaterial == o.LaunchpadMaterial && LaunchpadLayout == o.LaunchpadLayout &&
         LaunchpadShortcut == o.LaunchpadShortcut && LaunchpadHideLabels == o.LaunchpadHideLabels &&
         Spotlight == o.Spotlight && ShowSpotlight == o.ShowSpotlight && SpotlightShortcut == o.SpotlightShortcut &&
+        SpotlightEverything == o.SpotlightEverything && SpotlightIndexer == o.SpotlightIndexer &&
+        SpotlightEverythingPath == o.SpotlightEverythingPath && SpotlightEverythingTimeoutMs == o.SpotlightEverythingTimeoutMs &&
+        SpotlightEverythingFallback == o.SpotlightEverythingFallback &&
         ShowNowPlaying == o.ShowNowPlaying &&
         NowPlayingShowPaused == o.NowPlayingShowPaused && NowPlayingMotion == o.NowPlayingMotion && NowPlayingRhythm == o.NowPlayingRhythm &&
         NowPlayingAppMode == o.NowPlayingAppMode && NowPlayingApps.SequenceEqual(o.NowPlayingApps, StringComparer.OrdinalIgnoreCase) &&

@@ -142,6 +142,16 @@ Spotlight::Spotlight(HINSTANCE instance, AppCatalog& catalog) : surface_(instanc
     iconThread_ = std::thread([this] { IconWorker(); });
 }
 
+void Spotlight::SetSearchOptions(const SearchOptions& options)
+{
+    searchOptions_ = options;
+    if (Visible())
+        Close();
+    fileSearch_.reset();
+    everythingSearch_.reset();
+    fileQuery_ = 0;
+}
+
 Spotlight::~Spotlight()
 {
     if (mouseWatcherToken_ > 0)
@@ -216,9 +226,17 @@ void Spotlight::Open(RECT work, HWND previous)
     lastPaint_ = ClockMs();
     PlaceIme();
     catalog_.Refresh();
-    if (!fileSearch_) {
-        fileSearch_ = std::make_unique<filesearch::FileSearch>(surface_.Hwnd(), kFilesMsg);
+    if (!fileSearch_ && (!searchOptions_.everything || searchOptions_.fallbackUserFolders)) {
+        filesearch::Options options;
+        options.disableService = !searchOptions_.indexer || searchOptions_.everything;
+        fileSearch_ = std::make_unique<filesearch::FileSearch>(surface_.Hwnd(), kFilesMsg, options);
         fileSearch_->Start();
+    }
+    if (searchOptions_.everything && !everythingSearch_) {
+        everything::Options options;
+        options.executablePath = searchOptions_.everythingPath;
+        options.timeoutMs = searchOptions_.everythingTimeoutMs;
+        everythingSearch_ = std::make_unique<everything::Search>(surface_.Hwnd(), kFilesMsg, options);
     }
 }
 
@@ -283,7 +301,7 @@ void Spotlight::SetQuery(std::wstring query)
     fileQuery_ = 0;
     Search();
     KillTimer(surface_.Hwnd(), kQueryTimer);
-    if (fileSearch_ && !query_.empty())
+    if ((fileSearch_ || everythingSearch_) && !query_.empty())
         SetTimer(surface_.Hwnd(), kQueryTimer, kQueryDelayMs, nullptr);
     surface_.Invalidate();
     PlaceIme();
@@ -316,15 +334,23 @@ void Spotlight::Search()
 
 void Spotlight::AskFiles()
 {
-    if (fileSearch_ && !query_.empty() && Visible() && ((scope_ == Scope::All && answers_.empty()) || scope_ == Scope::Files))
-        fileQuery_ = fileSearch_->Query(query_, kFilesMax);
+    if (!query_.empty() && Visible() && ((scope_ == Scope::All && answers_.empty()) || scope_ == Scope::Files)) {
+        if (everythingSearch_ && everythingSearch_->Available())
+            fileQuery_ = everythingSearch_->Query(query_, kFilesMax);
+        else if (fileSearch_)
+            fileQuery_ = fileSearch_->Query(query_, kFilesMax);
+    }
 }
 
 void Spotlight::OnFiles(uint32_t id)
 {
     std::vector<filesearch::Result> found;
     uint64_t totalMatches = 0;
-    if (!fileSearch_ || id != fileQuery_ || !fileSearch_->Take(id, found, &totalMatches))
+    if (id != fileQuery_)
+        return;
+    const bool took = (everythingSearch_ && everythingSearch_->Available()) ? everythingSearch_->Take(id, found, &totalMatches)
+                                                                              : fileSearch_ && fileSearch_->Take(id, found, &totalMatches);
+    if (!took)
         return;
     // In the index's order: the names as typed first, the places people keep things before the rest.
     files_.clear();
@@ -430,7 +456,7 @@ void Spotlight::BuildRows()
         results_.push_back({Kind::ShowAll, std::move(showAllLabel), {}, {}, {}});
         rows_.push_back({false, {}, {}, int(results_.size()) - 1, 0, {}});
         // Only the user's folders were searched: where every drive's files are turned on.
-        if (fileSearch_ && fileSearch_->GetStatus().source == filesearch::Source::UserFolders) {
+        if (!searchOptions_.everything && fileSearch_ && fileSearch_->GetStatus().source == filesearch::Source::UserFolders) {
             results_.push_back({Kind::Enhance, Tr(L"Turn on enhanced search in Settings to search every drive"), {}, {}, {}});
             rows_.push_back({false, {}, {}, int(results_.size()) - 1, 0, {}});
         }
@@ -558,7 +584,7 @@ void Spotlight::SetScope(Scope scope)
     fileQuery_ = 0;
     Search();
     KillTimer(surface_.Hwnd(), kQueryTimer);
-    if (fileSearch_ && !query_.empty())
+    if ((fileSearch_ || everythingSearch_) && !query_.empty())
         SetTimer(surface_.Hwnd(), kQueryTimer, kQueryDelayMs, nullptr);
     surface_.Invalidate();
 }

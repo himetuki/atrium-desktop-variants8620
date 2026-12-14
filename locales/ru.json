@@ -1335,6 +1335,12 @@
     "CPU, GPU and memory": "ЦП, ГП и память",
     "Show live CPU, GPU and memory usage on the menu bar.": "Показывать в строке меню текущую загрузку ЦП, ГП и памяти.",
     "Show app icon": "Значок приложения",
-    "Show the app's icon on the left side of notification cards.": "Показывать значок приложения слева на карточках уведомлений."
+    "Show the app's icon on the left side of notification cards.": "Показывать значок приложения слева на карточках уведомлений.",
+    "Link with Everything": "Связать с Everything",
+    "Link Spotlight with Everything": "Связать Spotlight с Everything",
+    "Use the existing Everything 1.4/1.5 database through its es.exe client. No extra index service is started.": "Использовать существующую базу Everything 1.4/1.5 через клиент es.exe. Дополнительная служба индексации не запускается.",
+    "AtriumIndexer NTFS index service": "Служба индексации NTFS AtriumIndexer",
+    "Allow the AtriumIndexer NTFS index service": "Разрешить службу индексации NTFS AtriumIndexer",
+    "Use Atrium's own NTFS index service for Spotlight. Independent of Everything; off by default.": "Использовать собственную службу индексации NTFS Atrium для Spotlight. Не зависит от Everything; по умолчанию выключено."
  }
 }

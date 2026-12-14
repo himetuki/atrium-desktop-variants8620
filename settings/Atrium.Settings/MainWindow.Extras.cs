@@ -25,6 +25,7 @@ public sealed partial class MainWindow
     private ModuleScene? _npScene, _stScene, _lpScene, _spScene;
     private ToggleTile? _npMenuBarSwitch, _spMenuBarSwitch; // MenuBarToggle
     private ToggleTile? _spTaskbarSwitch;
+    private ToggleTile? _spEverythingSwitch, _spIndexerSwitch;
     private ToggleTile? _lpSwitch, _launchpadSwitch, _lpHideLabelsSwitch, _npSwitch, _npPausedSwitch, _stSwitch, _spSwitch, _spEnhancedSwitch;
     private TextBlock? _spEnhancedState;
     private Button? _spEnhancedUpdate;
@@ -136,7 +137,14 @@ public sealed partial class MainWindow
         // the menu bar's magnifier is on the menu bar's page
         _spTaskbarSwitch = Toggle("Show on the taskbar", "Show on the taskbar", "", (s, on) => s.ShowSpotlight = on);
         _spMenuBarSwitch = MenuBarToggle("spotlight");
-        return Side("Spotlight", _spSwitch, _spTaskbarSwitch, _spMenuBarSwitch, Row("Keyboard shortcut", _spShortcut), _spEnhancedSwitch, _spEnhancedUpdate);
+        _spEverythingSwitch = Toggle("Link with Everything", "Link Spotlight with Everything",
+            "Use the existing Everything 1.4/1.5 database through its es.exe client. No extra index service is started.",
+            (s, on) => s.SpotlightEverything = on);
+        _spIndexerSwitch = Toggle("AtriumIndexer NTFS index service", "Allow the AtriumIndexer NTFS index service",
+            "Use Atrium's own NTFS index service for Spotlight. Independent of Everything; off by default.",
+            (s, on) => s.SpotlightIndexer = on);
+        return Side("Spotlight", _spSwitch, _spTaskbarSwitch, _spMenuBarSwitch, Row("Keyboard shortcut", _spShortcut), _spEverythingSwitch,
+                    _spIndexerSwitch, _spEnhancedSwitch, _spEnhancedUpdate);
     }
 
     // The switch and its line from the service manager.
@@ -363,6 +371,8 @@ public sealed partial class MainWindow
         var s = CurrentSettings;
         _spSwitch?.IsOn = s.Spotlight;
         _spTaskbarSwitch?.IsOn = s.ShowSpotlight;
+        _spEverythingSwitch?.IsOn = s.SpotlightEverything;
+        _spIndexerSwitch?.IsOn = s.SpotlightIndexer;
         Check(_spShortcut, s.SpotlightShortcut is "ctrl+space" or "off" ? s.SpotlightShortcut : "alt+space");
         ShowEnhancedSearch();
         _lpSwitch?.IsOn = s.Launchpad;
