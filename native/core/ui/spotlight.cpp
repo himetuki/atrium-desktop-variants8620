@@ -348,8 +348,8 @@ void Spotlight::OnFiles(uint32_t id)
     uint64_t totalMatches = 0;
     if (id != fileQuery_)
         return;
-    const bool took = (everythingSearch_ && everythingSearch_->Available()) ? everythingSearch_->Take(id, found, &totalMatches)
-                                                                              : fileSearch_ && fileSearch_->Take(id, found, &totalMatches);
+    const bool took = (everythingSearch_ && everythingSearch_->Available()) ? everythingSearch_->Take(id, found, &totalMatches) :
+                                                                              fileSearch_ && fileSearch_->Take(id, found, &totalMatches);
     if (!took)
         return;
     // In the index's order: the names as typed first, the places people keep things before the rest.

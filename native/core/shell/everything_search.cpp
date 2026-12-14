@@ -95,12 +95,8 @@ std::wstring FindFromRunningEverything()
         return {};
     const std::wstring parent = DirectoryOf(installDir);
     const std::wstring candidates[] = {
-        installDir + L"\\" + kEsExe,
-        installDir + L"\\ES\\" + kEsExe,
-        installDir + L"\\es\\" + kEsExe,
-        parent + L"\\" + kEsExe,
-        parent + L"\\ES\\" + kEsExe,
-        parent + L"\\es\\" + kEsExe,
+        installDir + L"\\" + kEsExe, installDir + L"\\ES\\" + kEsExe, installDir + L"\\es\\" + kEsExe,
+        parent + L"\\" + kEsExe,     parent + L"\\ES\\" + kEsExe,     parent + L"\\es\\" + kEsExe,
     };
     for (const std::wstring& candidate : candidates) {
         if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES)
@@ -112,8 +108,8 @@ std::wstring FindFromRunningEverything()
 std::wstring FindFromEverythingInstall()
 {
     HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Everything.exe", 0,
-                      KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Everything.exe", 0, KEY_QUERY_VALUE, &key) ==
+        ERROR_SUCCESS) {
         wchar_t value[MAX_PATH * 4]{};
         DWORD size = sizeof(value);
         DWORD type = 0;
@@ -122,7 +118,7 @@ std::wstring FindFromEverythingInstall()
         if (status == ERROR_SUCCESS && type == REG_SZ) {
             const std::wstring dir = DirectoryOf(value);
             const std::wstring parent = DirectoryOf(dir);
-            const std::wstring candidates[] = {dir + L"\\" + kEsExe, dir + L"\\ES\\" + kEsExe, dir + L"\\es\\" + kEsExe,
+            const std::wstring candidates[] = {dir + L"\\" + kEsExe,    dir + L"\\ES\\" + kEsExe,    dir + L"\\es\\" + kEsExe,
                                                parent + L"\\" + kEsExe, parent + L"\\ES\\" + kEsExe, parent + L"\\es\\" + kEsExe};
             for (const std::wstring& es : candidates) {
                 if (GetFileAttributesW(es.c_str()) != INVALID_FILE_ATTRIBUTES)
@@ -134,11 +130,8 @@ std::wstring FindFromEverythingInstall()
     const std::wstring programFilesX86 = EnvironmentPath(L"ProgramFiles(x86)");
     const std::wstring localAppData = EnvironmentPath(L"LOCALAPPDATA");
     const std::wstring candidates[] = {
-        programFiles + L"\\Everything\\" + kEsExe,
-        programFilesX86 + L"\\Everything\\" + kEsExe,
-        localAppData + L"\\Everything\\" + kEsExe,
-        programFiles + L"\\Everything\\ES\\" + kEsExe,
-        programFilesX86 + L"\\Everything\\ES\\" + kEsExe,
+        programFiles + L"\\Everything\\" + kEsExe,     programFilesX86 + L"\\Everything\\" + kEsExe,     localAppData + L"\\Everything\\" + kEsExe,
+        programFiles + L"\\Everything\\ES\\" + kEsExe, programFilesX86 + L"\\Everything\\ES\\" + kEsExe,
     };
     for (const std::wstring& candidate : candidates) {
         if (!candidate.empty() && GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES)
@@ -197,8 +190,7 @@ struct Search::Impl {
     uint32_t nextId = 1;
     std::thread worker;
 
-    explicit Impl(HWND wnd, UINT msg, Options opts)
-        : notify(wnd), message(msg), options(std::move(opts)), executable(Discover(options.executablePath))
+    explicit Impl(HWND wnd, UINT msg, Options opts) : notify(wnd), message(msg), options(std::move(opts)), executable(Discover(options.executablePath))
     {
         worker = std::thread([this] { Run(); });
     }
@@ -239,19 +231,18 @@ struct Search::Impl {
             while (!directory.empty() && (directory.back() == L'\\' || directory.back() == L'/'))
                 directory.pop_back();
         }
-        const std::wstring outputPath = directory + L"\\everything-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-                                        std::to_wstring(GetTickCount64()) + L".txt";
+        const std::wstring outputPath =
+            directory + L"\\everything-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".txt";
 
-        std::wstring command = Quote(executable) + L" -n " + std::to_wstring(std::max<size_t>(1, maxResults)) +
-                               L" -export-txt " + Quote(outputPath) + L" -utf8-bom " + Quote(text);
+        std::wstring command = Quote(executable) + L" -n " + std::to_wstring(std::max<size_t>(1, maxResults)) + L" -export-txt " + Quote(outputPath) +
+                               L" -utf8-bom " + Quote(text);
         std::vector<wchar_t> mutableCommand(command.begin(), command.end());
         mutableCommand.push_back(L'\0');
         STARTUPINFOW startup{sizeof(startup)};
         startup.dwFlags = STARTF_USESHOWWINDOW;
         startup.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION process{};
-        const BOOL started = CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                                            nullptr, nullptr, &startup, &process);
+        const BOOL started = CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
         if (!started)
             return results;
         const DWORD wait = WaitForSingleObject(process.hProcess, options.timeoutMs);
@@ -269,8 +260,8 @@ struct Search::Impl {
 
         std::vector<char> bytes;
         {
-            const HANDLE file = CreateFileW(outputPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            const HANDLE file =
+                CreateFileW(outputPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file != INVALID_HANDLE_VALUE) {
                 LARGE_INTEGER size{};
                 if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= 8 * 1024 * 1024) {
@@ -282,11 +273,11 @@ struct Search::Impl {
                         bytes.resize(read);
                 }
                 CloseHandle(file);
-        }
+            }
         }
         DeleteFileW(outputPath.c_str());
-        if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
-            static_cast<unsigned char>(bytes[1]) == 0xBB && static_cast<unsigned char>(bytes[2]) == 0xBF)
+        if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF && static_cast<unsigned char>(bytes[1]) == 0xBB &&
+            static_cast<unsigned char>(bytes[2]) == 0xBF)
             bytes.erase(bytes.begin(), bytes.begin() + 3);
 
         std::wstring output = Decode(bytes);

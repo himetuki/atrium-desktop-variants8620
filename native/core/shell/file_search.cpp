@@ -598,29 +598,34 @@ struct FileSearch::Impl {
         UpdateFallbackStatus();
     }
 
+    bool WaitWithoutService(size_t& idleStreak)
+    {
+        {
+            std::lock_guard lock(statusMutex);
+            status.serviceInstalled = false;
+            status.serviceRunning = false;
+            status.serviceBuild = 0;
+            status.serviceOutdated = false;
+            if (status.source == Source::Service)
+                status.source = Source::UserFolders;
+        }
+        StartFallback();
+        UpdateFallbackStatus();
+        HANDLE handles[2] = {stopEvent.handle, monitorWakeEvent.handle};
+        const DWORD handleCount = monitorWakeEvent.Valid() ? 2u : 1u;
+        const DWORD waited = WaitForMultipleObjects(handleCount, handles, FALSE, kMonitorBackoffMs.back());
+        if (waited == WAIT_OBJECT_0 + 1)
+            idleStreak = 0;
+        return waited == WAIT_OBJECT_0 || waited == WAIT_FAILED;
+    }
+
     void RunMonitorLoop()
     {
         size_t idleStreak = 0;
         while (WaitForSingleObject(stopEvent.handle, 0) == WAIT_TIMEOUT) {
             if (options.disableService) {
-                {
-                    std::lock_guard lock(statusMutex);
-                    status.serviceInstalled = false;
-                    status.serviceRunning = false;
-                    status.serviceBuild = 0;
-                    status.serviceOutdated = false;
-                    if (status.source == Source::Service)
-                        status.source = Source::UserFolders;
-                }
-                StartFallback();
-                UpdateFallbackStatus();
-                HANDLE handles[2] = {stopEvent.handle, monitorWakeEvent.handle};
-                const DWORD handleCount = monitorWakeEvent.Valid() ? 2u : 1u;
-                const DWORD waited = WaitForMultipleObjects(handleCount, handles, FALSE, kMonitorBackoffMs.back());
-                if (waited == WAIT_OBJECT_0 || waited == WAIT_FAILED)
+                if (WaitWithoutService(idleStreak))
                     break;
-                if (waited == WAIT_OBJECT_0 + 1)
-                    idleStreak = 0;
                 continue;
             }
             atrium::index::StatusReplyMsg svcStatus{};
