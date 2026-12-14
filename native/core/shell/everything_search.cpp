@@ -20,7 +20,7 @@ namespace {
 constexpr wchar_t kEverythingExe[] = L"Everything.exe";
 constexpr wchar_t kEsExe[] = L"es.exe";
 
-std::wstring Trim(std::wstring text)
+std::wstring Trim(const std::wstring& text)
 {
     const size_t first = text.find_first_not_of(L" \t\r\n");
     if (first == std::wstring::npos)
@@ -144,7 +144,7 @@ std::wstring Discover(const std::wstring& configured)
 {
     if (!configured.empty() && GetFileAttributesW(configured.c_str()) != INVALID_FILE_ATTRIBUTES)
         return configured;
-    const std::wstring onPath = FindOnPath();
+    std::wstring onPath = FindOnPath();
     if (!onPath.empty())
         return onPath;
     return FindFromEverythingInstall();
@@ -171,6 +171,11 @@ std::wstring Decode(const std::vector<char>& bytes)
 } // namespace
 
 struct Search::Impl {
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl(Impl&&) = delete;
+    Impl& operator=(Impl&&) = delete;
+
     struct Request {
         uint32_t id = 0;
         std::wstring text;
