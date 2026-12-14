@@ -77,6 +77,11 @@
 | `spotlight` | bool | | true | 聚焦搜索（仿 macOS Spotlight）：屏幕上方一条玻璃搜索框，输入即可找到应用、Windows 设置与工具，以及文件和文件夹（个人文件夹；装有增强搜索服务 AtriumIndexer 时为所有本地磁盘，该服务不属于设置项） |
 | `showSpotlight` | bool | | true | 在任务栏显示聚焦搜索。`spotlight` 总开关关闭时，任务栏、菜单栏和快捷键均停用，保留各自偏好。 |
 | `spotlightShortcut` | string | `alt+space` / `ctrl+space` / `off` | `alt+space` | 开启聚焦搜索后，快捷键可独立于两个图标使用。`off` 仅关闭快捷键。 |
+| `spotlightEverything` | bool | | false | 与设备上已有的 Everything 1.4/1.5 联动：通过其 `es.exe` 查询现有数据库，不安装或启动额外索引服务。关闭时不影响既有聚焦搜索行为。 |
+| `spotlightIndexer` | bool | | false | 允许聚焦搜索使用 AtriumIndexer NTFS 索引服务；与 `spotlightEverything` 独立。关闭时只搜索用户文件夹，且不探测/连接该服务。 |
+| `spotlightEverythingPath` | string | | `""` | Everything 的 `es.exe` 路径；为空时自动从配置、`PATH`、注册表、安装目录和运行中的 Everything 进程发现。 |
+| `spotlightEverythingTimeoutMs` | number | 500–30000 ms | 5000 | 单次 Everything 查询的超时；超时后终止该次查询。 |
+| `spotlightEverythingFallback` | string | `userfolders` / `none` | `userfolders` | Everything 不可用或查询失败时的回退：只搜索用户文件夹，或不返回文件结果；不会回退到 AtriumIndexer。 |
 | `showNowPlaying` | bool | | true | 任务栏正在播放媒体入口（仅在存在媒体会话时出现） |
 | `nowPlayingShowPaused` | bool | | true | 媒体会话暂停时是否在任务栏保留正在播放入口 |
 | `nowPlayingMotion` | string | `off` / `subtle` / `normal` / `vivid` | `normal` | 正在播放入口五根竖杠的波形动效幅度 |
