@@ -329,7 +329,7 @@ struct Search::Impl {
     }
 };
 
-Search::Search(HWND notify, UINT message, Options options) : impl_(std::make_unique<Impl>(notify, message, std::move(options))) {}
+Search::Search(HWND notify, UINT message, Options options) : impl_(std::make_unique<Impl>(notify, message, std::move(options))) { }
 
 Search::~Search() = default;
 
