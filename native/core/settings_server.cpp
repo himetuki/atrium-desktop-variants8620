@@ -5,6 +5,7 @@
 #include "shell/pipe_io.h"
 #include "shell/process_integrity.h"
 #include "shell/logon_task.h"
+#include "shell/start_windows_sync.h"
 #include "ui/desktop_widgets.h"
 #include "utf8_util.h"
 
@@ -78,6 +79,74 @@ struct ScopedEvent {
     ScopedEvent(const ScopedEvent&) = delete;
     ScopedEvent& operator=(const ScopedEvent&) = delete;
 };
+
+std::string HandleAddWidget(const HWND host, const json::JsonObject& o)
+{
+    // Not a settings change (no txn_: the UI thread may be waiting for it in Modify).
+    if (!host)
+        return Reply(L"error", L"no room for another widget");
+    std::wstring kind(o.GetNamedString(L"kind", L"")), size(o.GetNamedString(L"size", L"small"));
+    WidgetKind widgetKind;
+    WidgetSize widgetSize;
+    if (!DesktopWidgets::ParseNames(kind, size, widgetKind, widgetSize))
+        return Reply(L"error", L"unknown widget kind");
+    DWORD_PTR added = 0;
+    SendMessageTimeoutW(host, WM_ATRIUM_ADD_WIDGET, WPARAM(widgetKind), LPARAM(widgetSize), SMTO_ABORTIFHUNG, 3000, &added);
+    return added ? Reply(L"ok") : Reply(L"error", L"no room for another widget");
+}
+
+std::string HandleStartSync(const HWND host, const json::JsonObject& o)
+{
+    // The UI thread owns the start menu, its arrangement and the Windows
+    // layout file; a sync stops the Windows Start host and writes start2.bin.
+    if (!host)
+        return Reply(L"error", L"no host window");
+    auto sync = std::make_unique<StartSyncRequest>();
+    sync->mode = o.GetNamedString(L"mode", L"");
+    DWORD_PTR answered = 0;
+    if (!SendMessageTimeoutW(host, WM_ATRIUM_START_SYNC, 0, LPARAM(sync.get()), SMTO_ABORTIFHUNG, 45000, &answered)) {
+        [[maybe_unused]] StartSyncRequest* pending = sync.release(); // the message may still be handled later
+        Log(L"pipe: the Windows start menu sync was not answered"); // NOLINT(clang-analyzer-cplusplus.NewDeleteLeaks): the reply may still arrive
+        return Reply(L"error", L"the core did not answer");
+    }
+    if (!answered)
+        return Reply(L"error", sync->error.empty() ? L"the Windows start menu layout could not be saved" : sync->error.c_str());
+    json::JsonObject reply;
+    reply.SetNamedValue(L"op", json::JsonValue::CreateStringValue(L"ok"));
+    reply.SetNamedValue(L"result", json::JsonValue::CreateStringValue(sync->result));
+    reply.SetNamedValue(L"added", json::JsonValue::CreateNumberValue(sync->added));
+    reply.SetNamedValue(L"removed", json::JsonValue::CreateNumberValue(sync->removed));
+    reply.SetNamedValue(L"updated", json::JsonValue::CreateNumberValue(sync->updated));
+    reply.SetNamedValue(L"folders", json::JsonValue::CreateNumberValue(sync->folders));
+    reply.SetNamedValue(L"apps", json::JsonValue::CreateNumberValue(sync->apps));
+    reply.SetNamedValue(L"dirs", json::JsonValue::CreateNumberValue(sync->dirs));
+    reply.SetNamedValue(L"total", json::JsonValue::CreateNumberValue(sync->total));
+    reply.SetNamedValue(L"systemPins", json::JsonValue::CreateNumberValue(sync->systemPins));
+    reply.SetNamedValue(L"backup", json::JsonValue::CreateBooleanValue(sync->backup));
+    reply.SetNamedValue(L"backupPins", json::JsonValue::CreateNumberValue(sync->backupPins));
+    reply.SetNamedValue(L"backupAt", json::JsonValue::CreateNumberValue(double(sync->backupAt)));
+    Log(L"pipe: sync to the Windows start menu: %s", sync->result.c_str());
+    return WideToUtf8(std::wstring(reply.Stringify()));
+}
+
+std::string HandleStartSyncRollback(const HWND host)
+{
+    if (!host)
+        return Reply(L"error", L"no host window");
+    auto rollback = std::make_unique<StartRollbackRequest>();
+    DWORD_PTR answered = 0;
+    if (!SendMessageTimeoutW(host, WM_ATRIUM_START_SYNC_ROLLBACK, 0, LPARAM(rollback.get()), SMTO_ABORTIFHUNG, 45000, &answered)) {
+        [[maybe_unused]] StartRollbackRequest* pending = rollback.release(); // the message may still be handled later
+        Log(L"pipe: the Windows start menu rollback was not answered"); // NOLINT(clang-analyzer-cplusplus.NewDeleteLeaks): the reply may still arrive
+        return Reply(L"error", L"the core did not answer");
+    }
+    if (!answered)
+        return Reply(L"error", rollback->error.empty() ? L"the backup could not be restored" : rollback->error.c_str());
+    json::JsonObject reply;
+    reply.SetNamedValue(L"op", json::JsonValue::CreateStringValue(L"ok"));
+    reply.SetNamedValue(L"restored", json::JsonValue::CreateNumberValue(rollback->restored));
+    return WideToUtf8(std::wstring(reply.Stringify()));
+}
 
 } // namespace
 
@@ -322,21 +391,15 @@ std::string SettingsServer::Handle(const std::string& request)
         return Reply(L"error", L"malformed request");
     std::wstring op(o.GetNamedString(L"op", L""));
 
-    if (op == L"add-widget") {
-        // Not a settings change (no txn_: the UI thread may be waiting for it in Modify).
-        if (!host_)
-            return Reply(L"error", L"no room for another widget");
-        std::wstring kind(o.GetNamedString(L"kind", L"")), size(o.GetNamedString(L"size", L"small"));
-        WidgetKind widgetKind;
-        WidgetSize widgetSize;
-        if (!DesktopWidgets::ParseNames(kind, size, widgetKind, widgetSize))
-            return Reply(L"error", L"unknown widget kind");
-        DWORD_PTR added = 0;
-        SendMessageTimeoutW(host_, WM_ATRIUM_ADD_WIDGET, WPARAM(widgetKind), LPARAM(widgetSize), SMTO_ABORTIFHUNG, 3000, &added);
-        return added ? Reply(L"ok") : Reply(L"error", L"no room for another widget");
-    }
+    if (op == L"add-widget")
+        return HandleAddWidget(host_, o);
     if (std::optional<std::string> reply = HandlePick(op, o))
         return *reply;
+
+    if (op == L"start-sync-windows")
+        return HandleStartSync(host_, o);
+    if (op == L"start-sync-rollback")
+        return HandleStartSyncRollback(host_);
 
     std::lock_guard t(txn_);
     Settings saved, current;

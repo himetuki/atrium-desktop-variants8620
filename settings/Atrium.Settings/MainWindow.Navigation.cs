@@ -151,6 +151,7 @@ public sealed partial class MainWindow
         if (_mains[index] == MainMenuBar) RefreshMenuBarPreview();
         if (index >= 10) EnterModulePage(index);
         else LeaveModulePages();
+        if (index == 10) RefreshStartSyncBackup();
         if (index == MaterialPage) ShowMaterialPreview();
         ContinuousCorners.Install(_mains[index]);
         // Pages and the inspector are created/reparented lazily; translate the

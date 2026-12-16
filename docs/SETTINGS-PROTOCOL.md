@@ -191,10 +191,16 @@
 | `{"op":"add-widget","kind":"clock","size":"small"}` | `{"op":"ok"}` 或 `{"op":"error","message":…}` | 添加小组件并保存布局；不改变设置预览租约 |
 | `{"op":"pick-apps","for":"menubar"}` | `{"op":"ok","id":1}` 或 `{"op":"error","message":…}` | 在启动台里挑选应用（`for`：`menubar` 菜单栏上的应用，`stage` 台前调度不管理的应用），复用给分区添加应用的选择界面；立即返回挑选的 `id`，结果用 `pick-result` 取 |
 | `{"op":"pick-result","id":1}` | `{"op":"pending"}`、`{"op":"ok","apps":[{"name","path","args","aumid","exe","stageEntry"}…]}`、`{"op":"cancelled","apps":[]}` 或 `{"op":"error","message":"unknown pick"}` | 挑选的结果：还在挑选时为 `pending`；点“完成”后返回所选应用（原本已选的在前，其余按勾选顺序），每项含固定用的字段、程序路径 `exe`，以及台前调度排除列表使用的 `stageEntry`（程序文件名，打包应用为包名前缀）；取消、按 Esc 或关闭启动台为 `cancelled`。结果只能取一次 |
+| `{"op":"start-sync-windows"}` 或带 `"mode":"overwrite"` / `"mode":"append"` | `{"op":"ok","result":…,"added":0,"removed":0,"updated":0,"folders":0,"apps":0,"dirs":0,"total":0,"systemPins":0,"backup":false,"backupPins":0,"backupAt":0}` 或 `{"op":"error","message":…}` | 把 Atrium 开始菜单的结构和内容（应用文件夹、独立应用、资源目录文件夹）同步到 Windows 11 系统开始菜单的 `start2.bin`，只改系统 `pinnedList` 末尾；`result`：`current`（末尾已一致，未改写）、`synced`（按旧同步块补齐缺少的、移除多余的、更新文件夹）、`needs-choice`（末尾不是此前 Atrium 同步的内容，未改写，带 `systemPins`）、`appended`（整块追加到现有固定项之后）、`overwritten`（整块替换，覆盖前自动备份）。不带 `mode` 时只扫描并部分调和；`overwrite` / `append` 由界面在 `needs-choice` 后按用户选择发送。`folders`/`apps`/`dirs` 是当前 Atrium 块的应用文件夹、独立应用、资源目录文件夹数量；`added`/`removed`/`updated` 是本次改写相对系统实际变化的条目（追加/覆盖时分别为新增数、移除原固定项数）；`backup`/`backupPins`/`backupAt` 描述当前可用的一次性回退备份（Unix 毫秒）。写入前结束 `StartMenuExperienceHost.exe`，写后用解码回读校验；同步状态保存在数据目录 `windows-start-sync.json` |
+| `{"op":"start-sync-rollback"}` | `{"op":"ok","restored":0}` 或 `{"op":"error","message":…}` | 一键回退最近一次 `overwritten` 自动备份的 `start2.bin`（覆盖前的系统开始菜单），恢复覆盖前的同步状态并删除备份文件；`restored` 是恢复后的固定项数。没有备份时回复 `error` `no rollback backup` |
+
+`start-sync-windows` 以 Atrium 的 `start.json` 排列（要求已经自定义过，未自定义时回复 `error` `the Atrium start menu has not been customized yet`）生成系统固定项：Atrium 文件夹对应带 `items` 的文件夹固定项（GUID 在数据目录 `windows-start-sync.json` 中按 `folder:N` 持久复用），`.lnk` 快捷方式解析为 AUMID 或目标路径，exe/目录直接用路径；含 `!` 的 AUMID 写成 `P~`，其余写成 `W~`，不可表示的条目（`shell:` 命名空间、缺失路径等）跳过。之前写出的块记录在同一状态文件中：在系统 `pinnedList` 中识别该块（整段连续匹配，或末尾只剩旧块条目）后，按当前 Atrium 块就地调和——补缺少的、删多余的、更新同名文件夹，块外的系统固定项保持不动；块与当前 Atrium 完全一致时回复 `current`。结尾不是旧块时回复 `needs-choice`，界面弹窗给出「覆盖系统开始菜单」与「追加到系统开始菜单之后」。覆盖先把原 `start2.bin` 字节保存为数据目录 `windows-start-backup.bin`（附 `windows-start-backup.json` 元数据与 `windows-start-backup.state` 覆盖前同步状态），再整体替换固定项；回退按备份原样写回并校验。`tileProperties` 只为当前块中 Windows 尚未记录的固定项追加（`firstSeenTime` 沿用现有最大值），其余 JSON 字节保持原样。结束/重启开始菜单宿主可能让已打开的系统开始菜单短暂消失，Windows 再次打开时自动重启它。
 
 客户端断开时若当前值与已保存值不同，Core 自动撤销预览（预览租约）。Settings 端拖动滑块时同一时间只有一个预览请求在途，返回后再发送最新状态，不积压。
 
 短请求自进入客户端起有 5 秒总期限，包含等待信号量、写入、刷新和读取。超时会取消本连接、释放排队请求；窗口关闭也取消在途操作。连接中断后的提交不会自动退回离线写入或当作成功；重新连接并读取 state 后核对保存结果。回复上限为 1 MiB。
+
+`start-sync-windows` 与 `start-sync-rollback` 要等待开始菜单宿主结束并写盘回读：Core 消息期限 45 秒，客户端请求期限 60 秒；超时同样取消连接，不把结果当作成功。
 
 向 UI 发送 add-widget 内部消息前，把名称解析成 WidgetKind / WidgetSize 两个值类型；SendMessageTimeout 超时后不留下局部字符串指针。
 

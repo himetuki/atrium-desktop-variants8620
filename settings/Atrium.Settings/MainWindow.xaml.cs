@@ -235,6 +235,7 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         MainSystem.Bind(() => CurrentSettings, () => _loading, Changed);
         SideStart.Bind(() => CurrentSettings, () => _loading, Changed);
+        SideStart.BindStartSync(OnSyncToWindows, OnRollbackStart);
         SideStage.Bind(() => CurrentSettings, () => _loading, refreshPreview =>
         {
             Changed();

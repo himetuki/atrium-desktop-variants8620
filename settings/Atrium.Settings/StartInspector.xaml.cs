@@ -9,10 +9,40 @@ public sealed partial class StartInspector : UserControl
     private Func<BarSettings>? _settings;
     private Func<bool>? _isLoading;
     private Action? _onChanged;
+    private Action? _onSyncWindows;
+    private Action? _onRollbackWindows;
 
     public StartInspector()
     {
         InitializeComponent();
+    }
+
+    internal void BindStartSync(Action onSyncWindows, Action onRollbackWindows)
+    {
+        _onSyncWindows = onSyncWindows;
+        _onRollbackWindows = onRollbackWindows;
+    }
+
+    private void OnSyncToWindows(object sender, RoutedEventArgs e) => _onSyncWindows?.Invoke();
+
+    private void OnRollbackStart(object sender, RoutedEventArgs e) => _onRollbackWindows?.Invoke();
+
+    internal void SetSyncBusy(bool busy, string? status)
+    {
+        SyncToWindowsButton.IsEnabled = !busy;
+        RollbackStartButton.IsEnabled = !busy;
+        SyncToWindowsProgress.IsActive = busy;
+        SyncToWindowsProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        if (status != null) SyncToWindowsStatus.Text = status;
+    }
+
+    internal void SetSyncStatus(string text) => SyncToWindowsStatus.Text = text;
+
+    internal void SetSyncBackup(bool has, string text)
+    {
+        RollbackStartButton.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        SyncToWindowsBackupText.Text = text;
+        SyncToWindowsBackupText.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal void Bind(Func<BarSettings> settings, Func<bool> isLoading, Action onChanged)

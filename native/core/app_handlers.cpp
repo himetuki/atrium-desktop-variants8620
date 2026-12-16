@@ -13,6 +13,8 @@
 #include "posted.h"
 #include "settings_server.h"
 #include "shell/displays.h"
+#include "shell/start_layout.h"
+#include "shell/start_windows_sync.h"
 #include "shell/feishu_source.h"
 #include "shell/games.h"
 #include "shell/ime_status.h"
@@ -895,6 +897,44 @@ void HandleTaskbarCreated()
     ForMenuBars([](MenuBar& bar) { bar.OnTaskbarCreated(); });
 }
 
+namespace {
+
+// Sync Atrium's Start menu arrangement to the Windows 11 Start menu file
+// (start2.bin), sent by the settings pipe's thread to the UI thread.
+bool SyncStartToWindows(StartSyncRequest& request)
+{
+    request.error.clear();
+    if (!g_app.catalog || !g_app.catalog->Loaded()) {
+        request.error = L"the app list is still being read; try again in a moment";
+        return false;
+    }
+    const StartLayout layout = LoadStartLayout();
+    if (!layout.custom) {
+        request.error = L"the Atrium start menu has not been customized yet";
+        return false;
+    }
+    SyncWindowsStartFromAtrium(layout, g_app.catalog->Apps(), request);
+    if (!request.error.empty()) {
+        Log(L"start: sync to the Windows start menu failed: %s", request.error.c_str());
+        return false;
+    }
+    Log(L"start: sync to the Windows start menu: %s (%d tiles: %d folders, %d apps, %d resource dirs; added %d, removed %d, updated %d)",
+        request.result.c_str(), request.total, request.folders, request.apps, request.dirs, request.added, request.removed, request.updated);
+    return true;
+}
+
+bool RollbackStartToWindows(StartRollbackRequest& request)
+{
+    RollbackWindowsStart(request);
+    if (!request.error.empty()) {
+        Log(L"start: rolling the Windows start menu back failed: %s", request.error.c_str());
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
 bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& result)
 {
     result = 0;
@@ -935,6 +975,8 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_LISTENER_ACCESS: ApplyShellSettings(g_app.displaySettings); return true;
     case WM_GAME_WATCH: SyncGamePause(); return true;
     case WM_JUMP_LIST_READY: HandleAppMenuJumpListReady(l); return true;
+    case WM_ATRIUM_START_SYNC: result = l && SyncStartToWindows(*reinterpret_cast<StartSyncRequest*>(l)) ? 1 : 0; return true;
+    case WM_ATRIUM_START_SYNC_ROLLBACK: result = l && RollbackStartToWindows(*reinterpret_cast<StartRollbackRequest*>(l)) ? 1 : 0; return true;
     default: return false;
     }
 }

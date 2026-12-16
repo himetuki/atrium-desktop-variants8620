@@ -49,5 +49,22 @@
                               Toggled="OnStartToggled" Flat="True"
                               Note="When the taskbar is hidden, the Windows key brings it up with the start menu. Needs Win key opens Start menu." />
         </StackPanel>
+        <StackPanel Margin="0,18,0,0">
+            <TextBlock Text="Windows Start menu" Style="{StaticResource SectionStyle}" />
+            <TextBlock Style="{StaticResource RowNoteStyle}" TextWrapping="Wrap"
+                       Text="Add Atrium's Start menu folders, apps and resource folders after the end of the Windows Start menu. Pressing it again keeps only that Atrium part up to date: missing items are added, extra ones removed, and the rest of the Windows Start menu stays as it is. When the end is not from an earlier Atrium sync, choose whether to overwrite the Windows Start menu or append after it." />
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
+                <Button x:Name="SyncToWindowsButton" Content="Sync to Windows Start" Click="OnSyncToWindows" Style="{StaticResource PrimaryButtonStyle}"
+                        ToolTipService.ToolTip="Sync Atrium's Start menu structure and contents to the Windows Start menu." />
+                <ProgressRing x:Name="SyncToWindowsProgress" Width="18" Height="18" VerticalAlignment="Center" IsActive="False" Visibility="Collapsed"
+                              AutomationProperties.Name="Syncing to the Windows Start menu" />
+            </StackPanel>
+            <TextBlock x:Name="SyncToWindowsStatus" Style="{StaticResource RowNoteStyle}" TextWrapping="Wrap" Margin="0,6,0,0"
+                       Text="Not synced yet." AutomationProperties.LiveSetting="Polite" />
+            <Button x:Name="RollbackStartButton" Content="Roll back Windows Start" Click="OnRollbackStart" Visibility="Collapsed"
+                    Margin="0,6,0,0" HorizontalAlignment="Left"
+                    ToolTipService.ToolTip="Restore the Windows Start menu automatically backed up before the last overwrite." />
+            <TextBlock x:Name="SyncToWindowsBackupText" Style="{StaticResource FootnoteStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
+        </StackPanel>
     </StackPanel>
 </UserControl>

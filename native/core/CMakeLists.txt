@@ -75,6 +75,7 @@ add_library(atrium_core_lib STATIC
     shell/app_catalog_stamp.cpp
     shell/start_pins.cpp
     shell/start_layout.cpp
+    shell/start_windows_sync.cpp
     shell/win_key.cpp
     shell/app_registration.cpp
     shell/update_checker.cpp

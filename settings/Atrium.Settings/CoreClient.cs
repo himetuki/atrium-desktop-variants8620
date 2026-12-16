@@ -317,13 +317,13 @@ internal sealed partial class CoreClient : IDisposable
         if (coreStopped) { _connectionLost = false; ConnectionError = null; }
     }
 
-    private async Task<JsonNode?> RequestAsync(JsonObject request)
+    private async Task<JsonNode?> RequestAsync(JsonObject request, TimeSpan? timeout = null)
     {
         var pipe = _pipe;
         var connection = _connection;
         if (pipe is not { IsConnected: true } || connection == null || _lifetime.IsCancellationRequested) return null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(connection.Token, _lifetime.Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(5)); // includes queueing, writing and the reply
+        deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(5)); // includes queueing, writing and the reply
         bool entered = false;
         try
         {
@@ -377,6 +377,17 @@ internal sealed partial class CoreClient : IDisposable
     }
 
     public Task<string?> PreviewAsync(BarSettings s) => Send("preview", s);
+
+    // Writing the Windows Start menu stops its host process and reads the layout back; the pipe thread waits up to 45 s.
+    internal async Task<JsonObject?> SyncWindowsStartAsync(string? mode, TimeSpan timeout)
+    {
+        var request = new JsonObject { ["op"] = "start-sync-windows" };
+        if (!string.IsNullOrEmpty(mode)) request["mode"] = mode;
+        return await RequestAsync(request, timeout) as JsonObject;
+    }
+
+    internal async Task<JsonObject?> RollbackWindowsStartAsync(TimeSpan timeout) =>
+        await RequestAsync(new JsonObject { ["op"] = "start-sync-rollback" }, timeout) as JsonObject;
 
     private static CommitResult ConnectionLostCommitError() => new(CommitStatus.Error,
         Error: Loc.T("The connection to the core was lost; the save result is not confirmed. Reconnect and check the saved settings."));
