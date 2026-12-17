@@ -137,7 +137,6 @@ public sealed partial class MainWindow : Window, IDisposable
         InitTheme();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "atrium.ico"));
         nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        SetProp(hwnd, App.WindowProp, 1);
         uint dpi = GetDpiForWindow(hwnd);
         double scale = (dpi > 0 ? dpi : 96) / 96.0;
         // A roomy default (the preview is the centre of the window), never larger than the screen.
@@ -228,6 +227,8 @@ public sealed partial class MainWindow : Window, IDisposable
         // `--page widgets` (the widgets' menu): open on that page.
         int page = startPage >= 0 ? startPage : App.PageFromArgs(Environment.GetCommandLineArgs()) ?? 0;
         SelectPage(page);
+        // Publish the handle only once the page message handler and navigation are ready.
+        SetProp(hwnd, App.WindowProp, 1);
         _ = ConnectAndLoadAsync();
     }
 

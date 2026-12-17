@@ -156,6 +156,8 @@ add_library(atrium_core_lib STATIC
     ui/launchpad_drag.cpp
     ui/now_playing_card.cpp
     ui/spotlight.cpp
+    ui/spotlight_input.cpp
+    ui/spotlight_paint.cpp
     ui/stage_host.cpp
     ui/stage_manager.cpp
     ui/stage_layout.cpp
@@ -176,6 +178,7 @@ add_library(atrium_core_lib STATIC
     ui/widget_weather_face.cpp
     ui/widget_extra_faces.cpp
     shell/notification_listener.cpp
+    shell/toast_activation.cpp
     shell/usb_volume.cpp
     render/bar_painter.cpp
     render/bar_extras_painter.cpp

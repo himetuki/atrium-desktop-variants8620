@@ -269,6 +269,7 @@ private:
         return {a.x - r.left, a.y - r.top};
     }
     void SetInk(bool dark, const InkGrid& grid); // WM_GLASS_INK: the inks start fading there
+    void SetHiding(bool hiding);
     void FinishHide();
     int InsetPx() const;
     D2D1_SIZE_U BufferSize() const;

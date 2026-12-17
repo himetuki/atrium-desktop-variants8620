@@ -584,12 +584,12 @@ void Bar::Bounce(const std::wstring& key)
     Publish();
 }
 
-void Bar::SetPanel(const GlassPanel& panel)
+void Bar::SetPanel(const GlassPanel& panel, bool ownsPanel)
 {
-    if (panel.visible)
+    if (ownsPanel && panel.visible)
         panels_[panel.hwnd] = panel;
-    else
-        panels_.erase(panel.hwnd);
+    else if (!panels_.erase(panel.hwnd))
+        return;
     Publish(false);
 }
 

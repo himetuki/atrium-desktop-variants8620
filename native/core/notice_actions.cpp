@@ -8,6 +8,7 @@
 #include "shell/task_model.h"
 #include "shell/tray_model.h"
 #include "shell/wechat_source.h"
+#include "shell/windows_build.h"
 #include "ui/notifications.h"
 #include "win32_path.h"
 
@@ -271,7 +272,7 @@ bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n)
         return ShellLaunch(req).outcome == LaunchOutcome::Succeeded;
     }
     if (!n.action.starts_with(L"app:"))
-        return true;
+        return n.source != L"windows";
 
     const std::wstring aumid = n.action.substr(4);
     const Messenger messenger = MessengerOfNotice(n.source, n.app, n.appId);
@@ -289,7 +290,7 @@ bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n)
     switch (ChooseNoticeAppRoute({titleHwnd != nullptr, n.source == L"wechat" && (n.title != Tr(L"New message") || !n.body.empty()), trayIcon.has_value(),
                                   trayIcon && trayIcon->flashing, !appTaskKey.empty(), aumid.find(L'!') != std::wstring::npos, openSystemCenter},
                                  foldedAumid)) {
-    case NoticeAppRoute::OpenSystemNotificationCenter: SendWinShortcut('N'); return true;
+    case NoticeAppRoute::OpenSystemNotificationCenter: return SendWinShortcut(WindowsBuild() >= 22000 ? 'N' : 'A');
     case NoticeAppRoute::ActivateTitleWindow: TaskModel::ActivateWindow(titleHwnd); return true;
     case NoticeAppRoute::WeChatOpenChat: ActivateWeChatChat(env, n, aumid, appTaskKey, allowPidFallback, trayIcon); return true;
     case NoticeAppRoute::ClickTrayIcon:
@@ -303,7 +304,7 @@ bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n)
             env.tray->OpenIcon(*trayIcon);
         }
         return true;
-    case NoticeAppRoute::ShowAppWindow: ShowNoticeAppTarget(env.tasks, appTaskKey, n.pid, allowPidFallback); return true;
+    case NoticeAppRoute::ShowAppWindow: return ShowNoticeAppTarget(env.tasks, appTaskKey, n.pid, allowPidFallback);
     case NoticeAppRoute::ActivateAumid:
     case NoticeAppRoute::ShellOpen: return (trayIcon && ShowHiddenAppWindow(trayIcon->exe)) || LaunchNoticeApp(aumid);
     }

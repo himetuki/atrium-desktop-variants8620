@@ -3,6 +3,8 @@
 // design tokens; every colour from the Theme by the control's State.
 #pragma once
 
+#include "ui/text_selection.h"
+
 #include "render/icon.h"
 #include "render/paint.h"
 #include "design_tokens.h"
@@ -92,8 +94,11 @@ struct FieldText {
     bool centred = false;                  // the text centred (a name under a tile)
     bool password = false;                 // dots behind the text, with a trailing eye toggle
     bool reveal = false;                   // password: plain text shown
+    const TextSelection* selection = nullptr;
+    float scroll = 0;
 };
 struct FieldParts {
+    float origin = 0, scroll = 0;
     float caretX = 0;                  // where the caret stands (DIP), for the input method
     std::optional<D2D1_RECT_F> clear;  // the clear button, while there is text
     std::optional<D2D1_RECT_F> reveal; // the password visibility toggle

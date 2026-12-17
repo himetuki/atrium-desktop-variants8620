@@ -270,6 +270,12 @@ DesktopWidgets::~DesktopWidgets()
         OleUninitialize();
 }
 
+void DesktopWidgets::ReconnectMedia()
+{
+    if (media_)
+        media_->Reconnect();
+}
+
 void DesktopWidgets::SetEnabled(bool on)
 {
     if (on == enabled_)

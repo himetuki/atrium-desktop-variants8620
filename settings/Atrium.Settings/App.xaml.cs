@@ -16,7 +16,8 @@ public partial class App : Application
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lparam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetProp(IntPtr hwnd, string name);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int MessageBox(IntPtr hwnd, string text, string title, uint type);
@@ -78,33 +79,27 @@ public partial class App : Application
         catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException) { }
     }
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         Loc.Load(); // also before the single-instance lookup: the title follows the language
         SyncWinUiLanguage();
         // Single instance: a second launch (tray menu, double click) brings the
         // existing window to the front instead of opening another one.
         string mutexName = @"Local\Atrium.Settings" + (ThemeOverride == null ? "" : "." + ThemeOverride);
-        if (!TryAcquireInstanceMutex(mutexName, out _instance))
+        for (int attempt = 0; !TryAcquireInstanceMutex(mutexName, out _instance); ++attempt)
         {
             nint other = FindSettingsWindow();
-            if (other != IntPtr.Zero)
+            if (other == IntPtr.Zero && attempt < 40)
             {
-                _ = GetWindowThreadProcessId(other, out uint pid);
-                bool same = string.Equals(CoreClient.TryGetProcessPath((int)pid), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase);
-                if (!same)
-                {
-                    _ = MessageBox(IntPtr.Zero,
-                        Loc.T("Atrium Settings is running from another location. Close that window, then open the settings in this folder."),
-                        "Atrium", 0x40);
-                    Exit();
-                    return;
-                }
-                ShowWindow(other, 9 /* SW_RESTORE */);
-                SetForegroundWindow(other);
-                if (PageFromArgs(Environment.GetCommandLineArgs()) is int page)
-                    PostMessage(other, OpenPageMessage, (UIntPtr)page, IntPtr.Zero);
+                // The first instance owns the mutex before WinUI creates its window.
+                // It can also be replacing the window during a language change.
+                await Task.Delay(50);
+                continue;
             }
+            if (other == IntPtr.Zero)
+                _ = MessageBox(IntPtr.Zero, Loc.T("Could not start"), WindowTitle, 0x30);
+            else
+                ActivateExistingWindow(other);
             Exit();
             return;
         }
@@ -175,6 +170,22 @@ public partial class App : Application
             "ime" => 14,
             _ => null,
         };
+    }
+
+    private static void ActivateExistingWindow(nint other)
+    {
+        _ = GetWindowThreadProcessId(other, out uint pid);
+        if (!string.Equals(CoreClient.TryGetProcessPath((int)pid), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+        {
+            _ = MessageBox(IntPtr.Zero,
+                Loc.T("Atrium Settings is running from another location. Close that window, then open the settings in this folder."),
+                "Atrium", 0x40);
+            return;
+        }
+        ShowWindowAsync(other, IsIconic(other) ? 9 /* SW_RESTORE */ : 5 /* SW_SHOW */);
+        SetForegroundWindow(other);
+        if (PageFromArgs(Environment.GetCommandLineArgs()) is int page)
+            PostMessage(other, OpenPageMessage, (UIntPtr)page, IntPtr.Zero);
     }
 
     private static nint FindSettingsWindow()

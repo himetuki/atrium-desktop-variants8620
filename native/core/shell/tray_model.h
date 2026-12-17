@@ -346,7 +346,9 @@ public:
     // the shell's own messages. Icons only Explorer's tray has stay in the list. UI thread.
     void SetDesktopAgent(DesktopAgentClient* agent)
     {
-        std::lock_guard buildGuard(snapshotBuildMutex_);
+        // A detach must finish before the client can be shut down. Never hold
+        // the snapshot lock across a pipe round trip.
+        std::scoped_lock buildGuard(snapshotBuildMutex_, dispatchMutex_);
         std::lock_guard g(mutex_);
         desktopAgent_.store(agent);
         hostInk_.clear();
@@ -430,6 +432,9 @@ private:
         bool allowProgramWake = false;
         bool resolveMeta = false;
         std::vector<std::wstring> metaExes;
+        std::optional<tray::HostAction> remote;
+        POINT at{};
+        RECT cell{};
     };
     struct WorkerState;
     void Worker();
@@ -441,12 +446,14 @@ private:
     void RebuildSnapshot(bool forceNotify);
     bool ClickHosted(const TrayIcon& icon, tray::HostAction action, RECT cell = {}, bool allowProgramWake = false);
     void EnqueueUrgent(Job job);
+    bool DispatchRemote(Job& job);
+    static void PrepareFallback(Job& job, tray::HostAction action);
     HWND notify_;
     UINT msg_;
     std::function<std::vector<PinnedApp>()> appNames_;
     HANDLE stopEvent_ = nullptr;
     mutable std::mutex mutex_;
-    std::mutex snapshotBuildMutex_;
+    std::mutex snapshotBuildMutex_, dispatchMutex_;
     std::condition_variable cv_;
     std::deque<Job> jobs_;
     std::vector<TrayIcon> icons_;

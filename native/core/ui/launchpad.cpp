@@ -165,7 +165,7 @@ std::vector<CatalogApp> Launchpad::LaunchableApps() const
     std::erase_if(apps, [](const CatalogApp& a) { return !AppCatalog::IsLaunchable(a); });
     // Windows' own places among them, named and drawn by Windows (ReadPlaces): This PC, the Recycle Bin, the
     // network and Control Panel; the user's folders stay in File Explorer.
-    for (const CatalogApp& app : catalog_.StartApps())
+    for (const auto index = catalog_.StartIndex(); const CatalogApp& app : *index)
         for (const wchar_t* place : {L"shell:MyComputerFolder", L"shell:RecycleBinFolder", L"shell:NetworkPlacesFolder", L"shell:ControlPanelFolder"})
             if (app.searchOnly && app.id == place)
                 apps.push_back(app);

@@ -10,7 +10,9 @@
 // closes.
 #pragma once
 
+#include "design_tokens.h"
 #include "icon_image.h"
+#include <array>
 #include "motion.h"
 #include "shell/app_catalog.h"
 #include "shell/file_search.h"
@@ -69,6 +71,29 @@ public:
     };
 
 private:
+// The field and the rows (DIP), after macOS's Spotlight.
+    static constexpr float kW = 768, kFieldH = design::kControlFieldHeightLarge,
+                           kTextX = design::kControlFieldIconInsetLarge + design::kIconMdBox + design::kControlFieldTextGapLarge;
+    static constexpr float kRowH = design::kRowS, kHeaderH = 24, kListPad = design::kSpaceS, kMaxList = 600, kFooterH = 28, kIcon = design::kIconLgBox,
+                           kRowInset = design::kSpaceS;
+    static constexpr float kFromTop = 0.14f; // of the work area, where the field sits
+    static constexpr UINT kQueryDelayMs = 40; // the files are asked once the typing pauses this long
+    static constexpr size_t kFilesMax = 200;
+    static constexpr size_t kMaxApps = 7, kMaxSettings = 4, kMaxFolders = 8, kMaxFiles = 10;
+    static constexpr size_t kScopedApps = 80, kScopedSettings = 60, kScopedFolders = 200, kScopedFiles = 200; // one kind asked for
+    static constexpr uint8_t kSecApps = 1, kSecSettings = 2, kSecFolders = 3, kSecFiles = 4;
+    static constexpr float kScopeR = design::kControlChipHeight / 2, kScopeStep = design::kControlChipHeight + design::kSpaceXs,
+                           kAnswerText = design::kTypeTitle;
+    static constexpr float kScrollHitW = design::kControlScrollbarHit;
+    static constexpr float kScrollTrackPad = 4.f;
+    static constexpr float kScrollMinThumb = 28.f;
+    static constexpr float kScrollWheelRows = 2.5f;
+// The buttons at the field's end, after macOS's: apps, files, settings.
+    static constexpr std::array<Icon, 3> kScopeIcons{Icon::LayoutGrid, Icon::Folder, Icon::Settings};
+    static constexpr std::array<const wchar_t*, 3> kScopeHints{L"Search Apps", L"Search Files", L"Search Settings"};
+    static constexpr size_t kMaxQuery = 200;
+
+    static std::wstring FormatCount(uint64_t n);
     static constexpr UINT_PTR kCaretTimer = 0x5350, kQueryTimer = 0x5351, kCloseTimer = 0x5352, kScrollFadeTimer = 0x5353;
     static constexpr UINT kOutsideClickMsg = WM_APP + 0x53; // a button pressed anywhere (KeyboardHook's mouse watcher)
     static constexpr UINT kIconMsg = WM_APP + 0x54;         // wake when iconResults_ is non-empty
@@ -104,7 +129,11 @@ private:
     bool ImeMessage(UINT m, WPARAM w, LPARAM l, LRESULT& result);
     bool Key(WPARAM key);
     void Type(wchar_t ch);
-    void SetQuery(std::wstring query);
+    void ClearQuery();
+    void QueryChanged();
+    void ReplaceSelection(std::wstring_view value);
+    bool EditKey(WPARAM key, bool ctrl);
+    void DeleteText(bool forward);
     void Search();          // the catalog's matches now, the files' after a pause in the typing
     void AskFiles();
     void SetScope(Scope scope); // that one, or all again when it already is
@@ -112,7 +141,7 @@ private:
     int ScopeAt(POINT pt) const;
     bool OnClear(POINT pt) const;
     void PaintScopes(Canvas& c, const Theme& t);
-    void CopyAnswer(const std::wstring& value);
+    bool CopyText(const std::wstring& value);
     void OnFiles(uint32_t id);
     void BuildRows();
     void SelectFirst(const std::wstring& wasKey);
@@ -147,7 +176,7 @@ private:
     float FooterHeight() const;
     float PlateRight() const;
     void Publish(); // the glass's shape and the window's region, at the height shown
-    void IconWorker();
+    void IconWorker(HWND ui);
     void WantIcon(const std::wstring& path);
     void OnIconsReady();
     void QueueReveal(std::wstring path);
@@ -163,6 +192,9 @@ private:
     bool closing_ = false, opened_ = false;
     ULONGLONG lastClosed_ = 0;
     std::wstring query_, composition_;
+    TextSelection selection_;
+    wchar_t pendingHigh_ = 0;
+    float textOrigin_ = 0, textScroll_ = 0;
     float caretX_ = 0;
     std::optional<D2D1_RECT_F> clearRect_;
     bool clearHover_ = false;

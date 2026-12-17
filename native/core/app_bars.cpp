@@ -43,6 +43,7 @@
 #include "ui/popup_theme.h"
 #include "ui/stage_host.h"
 #include "ui/start_menu.h"
+#include "ui/surface.h"
 #include "ui/tray_panel.h"
 #include "ui/window_preview.h"
 #include "win32_path.h"
@@ -149,7 +150,7 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
 {
     const bool toasts = s.notifyListener || s.notifyQQ || s.barBadges;
     if (s.bar && toasts && !g_app.listener)
-        g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE, WM_LISTENER_ACCESS);
+        g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE, WM_LISTENER_ACCESS, WM_TOAST_ACTIVATED);
     else if (!(s.bar && toasts) && g_app.listener)
         g_app.listener.reset();
     if (g_app.listener)
@@ -911,6 +912,23 @@ std::vector<TaskItem> BarItems(const std::vector<TaskItem>* allTasks)
     return items;
 }
 
+void PublishGlassPanel(const GlassPanel& panel)
+{
+    // Use the bar already capturing this output. Desktop widgets continue
+    // sharing the primary renderer's single desktop backdrop.
+    Bar* owner = g_app.bar.get();
+    if (panel.visible && !panel.desktop && !g_app.secondaryBars.empty()) {
+        const HMONITOR monitor = MonitorFromRect(&panel.window, MONITOR_DEFAULTTONEAREST);
+        for (const auto& bar : g_app.secondaryBars)
+            if (bar->Monitor() == monitor) {
+                owner = bar.get();
+                break;
+            }
+    }
+    // A popup can move across displays without hiding first.
+    ForBars([&](Bar& bar) { bar.SetPanel(panel, &bar == owner); });
+}
+
 void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
 {
     const auto& displays = CachedDisplays(refresh);
@@ -931,6 +949,7 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
     for (const auto& bar : retired)
         g_app.extras->OnBarRetiring(bar.get());
     std::ranges::for_each(retired, [](const auto& bar) { bar->SetVisible(false), bar->DetachInput(), bar->SignalStopRendering(); });
+    bool remapPanels = (refresh && !workAreaOnly) || !retired.empty();
     const size_t beforeSlow = g_app.drainingBars.size();
     CollectSlowWithinDeadline(retired, g_app.drainingBars, 200, [](const auto& bar, DWORD ms) { return bar->WaitStopRendering(ms); });
     if (g_app.drainingBars.size() > beforeSlow)
@@ -945,6 +964,7 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
             bar->SetStatus(g_app.lastStatus);
             bar->SetUnread(g_app.notes->Unread()), bar->SetDoNotDisturb(g_app.notes->DoNotDisturb());
             g_app.secondaryBars.push_back(std::move(bar));
+            remapPanels = true;
         }
     const auto items = BarItems();
     ForBars([&](Bar& bar) {
@@ -954,6 +974,8 @@ void SyncDisplayBars(const Settings& settings, bool refresh, bool workAreaOnly)
         bar.SetItems(items);
         bar.SetVisible(settings.bar);
     });
+    if (remapPanels)
+        Surface::SetGlassHost(PublishGlassPanel);
     if (!workAreaOnly)
         SyncMenuBars(settings, refresh);
     SyncDesktopBackdropPause();

@@ -92,7 +92,7 @@ class Surface;
 // Every Atrium window's capture exclusion again (remote-control mode changed). UI thread.
 void RefreshCaptureExclusion();
 
-class Bar : public GlassHost, public GenieHost {
+class Bar : public GenieHost {
 public:
     // debugCapturable: development only. Leaves the bar visible to screen capture
     // and freezes the backdrop after the first frame so the glass never samples
@@ -160,7 +160,7 @@ public:
     HWND PreviousForeground() const { return previousForeground_; }
     bool Seen() const { return visible_ && !tucked_; } // on screen, not tucked away
     // Glass layers of popup windows (GlassHost).
-    void SetPanel(const GlassPanel& panel) override;
+    void SetPanel(const GlassPanel& panel, bool ownsPanel);
     // Hardware Genie overlay (UI thread).
     HWND OverlayAnchorHwnd() const override { return visual_; }
     void SetGenieOverlay(HWND hwnd, uint64_t epoch) override;

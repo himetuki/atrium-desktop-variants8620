@@ -568,9 +568,9 @@ TrayModel::TrayModel(HWND notify, UINT msg, std::function<std::vector<PinnedApp>
       msg_(msg),
       appNames_(std::move(appNames)),
       stopEvent_(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
-      snapshot_(std::make_shared<const std::vector<TrayIcon>>()),
-      thread_([this] { Worker(); })
+      snapshot_(std::make_shared<const std::vector<TrayIcon>>())
 {
+    thread_ = std::thread([this] { Worker(); });
 }
 
 TrayModel::~TrayModel()
@@ -793,6 +793,8 @@ void TrayModel::Worker()
         Job job;
         if (!DequeueWorkerJob(ws, job))
             break;
+        if (job.remote && DispatchRemote(job))
+            continue;
         if (job.resolveMeta) {
             RunMetaJob(job.metaExes);
             continue;

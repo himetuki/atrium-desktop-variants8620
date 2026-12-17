@@ -321,6 +321,9 @@ std::wstring ParentDirOf(const std::wstring& path) { return ParentDirectoryPath(
 
 std::optional<LaunchPlan> BuildPinnedLaunchPlan(const PinnedApp& pin, const std::wstring& relaunchCommand)
 {
+    // The registered shell entry survives replacement of the versioned executable.
+    if (!pin.aumid.empty() && pin.args.empty() && !VersionedAppRoot(pin.path).empty() && GetFileAttributesW(pin.path.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return LaunchPlan{AppsFolderPath(pin.aumid), {}, {}};
     if (!pin.path.empty() && IsPackagedPath(pin.path) && !IsLink(pin.path)) {
         const std::wstring id = !pin.aumid.empty() ? pin.aumid : PackagedAumidForExe(pin.path);
         if (!id.empty())

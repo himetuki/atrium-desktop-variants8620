@@ -34,10 +34,11 @@ constexpr UINT WM_LISTENER_ACCESS = WM_APP + 27; // wParam 1: NotificationListen
 constexpr UINT WM_GAME_WATCH = WM_APP + 28;      // watched game process exited while paused/suppressed
 constexpr UINT WM_JUMP_LIST_READY = WM_APP + 29; // lParam: async jump list payload ready for open GlassMenu
 constexpr UINT WM_OPEN_SETTINGS_QUEUED = WM_APP + 30; // host-owned queue wakeup for LifecycleServer open-settings
+constexpr UINT WM_TOAST_ACTIVATED = WM_APP + 31; // wParam: card ID, lParam: original toast action accepted
 // Sent by the pipe thread: sync Atrium's Start menu arrangement to the Windows 11 Start menu.
 // lParam: StartSyncRequest* (owned by the pipe thread; filled on the UI thread).
-constexpr UINT WM_ATRIUM_START_SYNC = WM_APP + 31;
+constexpr UINT WM_ATRIUM_START_SYNC = WM_APP + 32;
 // lParam: StartRollbackRequest*; restores the backup made before an overwrite.
-constexpr UINT WM_ATRIUM_START_SYNC_ROLLBACK = WM_APP + 32;
+constexpr UINT WM_ATRIUM_START_SYNC_ROLLBACK = WM_APP + 33;
 
 } // namespace atrium

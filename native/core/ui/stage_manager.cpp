@@ -423,6 +423,7 @@ void StageManager::Update(const std::vector<TaskItem>& items)
 
 void StageManager::Pick(const Set& keys, bool add, HWND front)
 {
+    desktopStow_.ConsumeStripClick();
     pending_ = keys;
     pendingUntil_ = GetTickCount64() + kPendingMs;
     hover_ = pressed_ = -1;

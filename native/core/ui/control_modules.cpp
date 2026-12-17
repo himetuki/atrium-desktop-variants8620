@@ -320,7 +320,7 @@ void ControlCenter::FlipDnd()
         onDnd(want);
     const bool ours = quietIsOurs && quietIsOurs();
     slowWorker_.Post({}, [this, want, ours] {
-        if (!ours && !SetQuietProfile(want ? kQuietProfile : kQuietProfileOff))
+        if (!ours && !SetQuietProfile(want ? QuietProfileOn() : kQuietProfileOff))
             Log(L"control: dnd could not be switched %s in Windows", want ? L"on" : L"off");
         PostResult(WM_CC_MODULES, [&] {
             if (!moduleSlot_)

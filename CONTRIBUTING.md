@@ -34,6 +34,7 @@ Run these from the repository root before opening a pull request:
 
 # Native unit tests & settings / localization checks
 ctest --test-dir native/build/win-x64 --output-on-failure --timeout 60
+./tools/ci/native-quality.ps1
 dotnet run --project tests/SettingsChecks/SettingsChecks.csproj -c Release -- --core-normalizer native/build/win-x64/tests/display_settings_tests.exe
 dotnet run --project tests/LocalizationChecks -c Release
 ./tools/check-localization.ps1
@@ -43,6 +44,12 @@ dotnet run --project tests/LocalizationChecks -c Release
 ./tools/lint.ps1 -Tidy -DotNet -BuildDir native/build/win-x64
 ./tools/tests/lint.tests.ps1
 ```
+
+The Release quality check uses Visual Studio's Microsoft.CodeCoverage.Console. It counts unique executable lines in `native/core` and `native/indexer` linked into `atrium_unit_tests`. It excludes test code, dependencies and code absent from that binary. CI publishes the raw Cobertura file and a filtered summary. The initial minimums are 58% and 10,500 covered lines.
+
+The same check measures the median time to search 1,000 applications (2 ms budget) and to run each of five queries against a synthetic million-file index (75 ms budget). The index store has a 56-byte budget per record. Reproduce regressions in Release and inspect the measured workload before changing a budget.
+
+Production threads and queued jobs must capture inputs explicitly. Keep UI state on the window thread, pass worker inputs by value, and join workers before destroying objects they borrow.
 
 If your change touches `Update.ps1`, `Uninstall.ps1`, or packaging scripts, also run:
 

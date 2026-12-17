@@ -494,7 +494,7 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
 {
     if (w == 6) {
         if (g_app.trayPanel)
-            g_app.trayPanel->YieldTopmostForPointerFallback();
+            g_app.trayPanel->YieldTopmostForMenu();
         return;
     }
     if (w == 4 || w == 1) {
@@ -647,14 +647,25 @@ void HandleStatusTimer()
     SyncGamePause(false, true);
 }
 
+void HandleCaptureResumeTimer(HWND h)
+{
+    KillTimer(h, kCaptureResumeTimer);
+    if (g_app.extras)
+        g_app.extras->ReconnectMedia();
+    if (g_app.widgets)
+        g_app.widgets->ReconnectMedia();
+    if (g_app.tray)
+        g_app.tray->Refresh();
+    if (g_app.bar && g_app.displaysReady) {
+        Log(L"core: refreshing capture after resume or unlock");
+        ForBars([](Bar& bar) { bar.RestartCapture(); });
+    }
+}
+
 bool HandleHostTimer(HWND h, WPARAM w)
 {
     if (w == kCaptureResumeTimer) {
-        KillTimer(h, kCaptureResumeTimer);
-        if (g_app.bar && g_app.displaysReady) {
-            Log(L"core: refreshing capture after resume or unlock");
-            ForBars([](Bar& bar) { bar.RestartCapture(); });
-        }
+        HandleCaptureResumeTimer(h);
         return true;
     }
     if (w == kReadyTimer)
@@ -957,6 +968,10 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
         return true;
     case WM_WIN_KEY: HandleWinKeyMessage(w); return true;
     case WM_NOTICE: HandleNoticeMessage(l); return true;
+    case WM_TOAST_ACTIVATED:
+        if (g_app.notes)
+            g_app.notes->FinishActivation(w, l != 0);
+        return true;
     case WM_BADGES: HandleBadgesMessage(); return true;
     case WM_CATALOG: HandleCatalogMessage(w == 0); return true;
     case WM_VOLUME:

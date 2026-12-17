@@ -47,7 +47,7 @@ public:
     void Open(RECT anchor, RECT bar, HWND previous);
     HWND Previous() const { return previous_; }
     void Close();
-    void YieldTopmostForPointerFallback();
+    void YieldTopmostForMenu();
     bool Visible() const { return surface_.Visible(); }
     bool MenuSessionActive() const { return sessionMode_ != SessionMode::None; }
     ULONGLONG LastClosed() const { return lastClosed_; }

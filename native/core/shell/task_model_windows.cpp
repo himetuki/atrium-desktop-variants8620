@@ -3,6 +3,7 @@
 #include "shell/task_model.h"
 #include "shell/shell_icon.h"
 #include "shell/task_rules.h"
+#include "shell/task_window.h"
 
 #include "win32_path.h"
 
@@ -217,7 +218,7 @@ TaskWinInfo ComputeTaskWinInfo(HWND h, DWORD pid, const wchar_t* cls)
 bool IsTaskAppWindow(HWND h, DWORD previousPid, IVirtualDesktopManager* desktops, DWORD& pid, wchar_t* cls, int clsCap, std::wstring& title)
 {
     RECT rc{};
-    if (!IsWindowVisible(h) || !GetWindowRect(h, &rc))
+    if (!IsWindowVisible(h) || !TaskWindowBounds(h, rc))
         return false;
     if (!IsTaskbarWindowCandidate(GetWindowLongPtrW(h, GWL_STYLE), GetWindowLongPtrW(h, GWL_EXSTYLE), GetWindow(h, GW_OWNER) != nullptr, IsIconic(h) != FALSE,
                                   rc.right - rc.left, rc.bottom - rc.top))

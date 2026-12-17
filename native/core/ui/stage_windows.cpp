@@ -79,6 +79,12 @@ int StageManager::NearestWindowDepth(const std::unordered_map<HWND, int>& depth,
 bool StageManager::Transient(HWND h)
 {
     const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    // Shell confirmations can have no owner. A modal dialog must not displace the work it confirms.
+    if ((style & WS_POPUP) && !(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) && !(ex & WS_EX_APPWINDOW)) {
+        wchar_t cls[32]{};
+        if (GetClassNameW(h, cls, int(std::size(cls))) && wcscmp(cls, L"#32770") == 0)
+            return true;
+    }
     if ((ex & WS_EX_TOPMOST) && (style & WS_CAPTION) != WS_CAPTION)
         return true;
     MONITORINFO mi{sizeof(mi)};
