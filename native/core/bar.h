@@ -26,6 +26,7 @@
 #include "shell/displays.h"
 #include "shell/taskbar_audio.h"
 #include "taskbar_volume_gesture.h"
+#include "design_tokens.h"
 #include "ui/menu_bar_appbar.h"
 #include "ui/touch_gestures.h"
 
@@ -91,7 +92,7 @@ class Surface;
 // Every Atrium window's capture exclusion again (remote-control mode changed). UI thread.
 void RefreshCaptureExclusion();
 
-class Bar : public GlassHost, public GenieHost {
+class Bar : public GenieHost {
 public:
     // debugCapturable: development only. Leaves the bar visible to screen capture
     // and freezes the backdrop after the first frame so the glass never samples
@@ -159,7 +160,7 @@ public:
     HWND PreviousForeground() const { return previousForeground_; }
     bool Seen() const { return visible_ && !tucked_; } // on screen, not tucked away
     // Glass layers of popup windows (GlassHost).
-    void SetPanel(const GlassPanel& panel) override;
+    void SetPanel(const GlassPanel& panel, bool ownsPanel);
     // Hardware Genie overlay (UI thread).
     HWND OverlayAnchorHwnd() const override { return visual_; }
     void SetGenieOverlay(HWND hwnd, uint64_t epoch) override;
@@ -239,10 +240,12 @@ private:
                               kNearTimer = 8, kRenderWatchTimer = 10, kAppBarRemoveTimer = 11, kTouchHoldTimer = 12;
     static constexpr UINT kGuardMs = 1000, kPointerMs = 50, kNearMs = 16, kNearIdleMs = 80, kCoverMs = 50, kRenderWatchMs = 1000, kTouchHoldMs = 550;
     static constexpr ULONGLONG kRenderHangMs = 3000; // a pass this late: the render thread is stuck (#364, #367's 5 s present)
-    static constexpr UINT kTooltipDelayMs = 450, kPreviewSwapMs = 60, kFileHoverDelayMs = 600;
+    static constexpr UINT kTooltipDelayMs = UINT(design::kControlTooltipDelay), kPreviewSwapMs = 60, kFileHoverDelayMs = 600;
     static constexpr DWORD kLeaveMs = 500;
-    static constexpr float kTooltipFont = 12.5f, kTooltipPadX = 12, kTooltipPadY = 6, kTooltipMinH = 28;
-    static constexpr float kTooltipTailH = 5, kTooltipTailHalfW = 12, kTooltipTailInset = 8;
+    // The name bubble, the tooltip (CONTROLS.md): Footnote in a 24-tall capsule, its tail a 4 DIP pointer.
+    static constexpr float kTooltipFont = design::kTypeFootnote, kTooltipPadX = design::kControlTooltipPadX,
+                           kTooltipPadY = (design::kControlTooltipHeight - design::kTypeFootnoteLine) / 2, kTooltipMinH = design::kControlTooltipHeight;
+    static constexpr float kTooltipTailH = design::kControlTooltipTail, kTooltipTailHalfW = design::kSpaceM, kTooltipTailInset = design::kSpaceS;
 
     struct Snapshot {
         Settings settings;
@@ -329,7 +332,7 @@ private:
     struct RightEntry {
         const wchar_t* key;
         int width;
-        const wchar_t* glyph;
+        std::optional<Icon> symbol;
         bool shown;
         int left = 0;
     };

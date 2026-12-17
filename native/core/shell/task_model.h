@@ -196,12 +196,18 @@ bool TaskWindowIcon(HWND h, int size, IconImage& out);
 TaskPin ResolveTaskPin(const PinnedApp& app);
 
 // Background icon and display-name worker (task_model_icons.cpp).
+struct TaskIconWindow {
+    HWND hwnd;
+    DWORD pid;
+    bool StillOwned() const;
+};
+
 struct TaskIconSource {
     std::wstring aumid, pinPath, exePath;
     std::wstring relaunchIcon, relaunchName;
     bool webApp = false;
     bool installedWebApp = false;
-    std::vector<HWND> hwnds;
+    std::vector<TaskIconWindow> windows;
     std::wstring Signature() const;
 };
 

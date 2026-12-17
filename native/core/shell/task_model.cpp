@@ -386,8 +386,12 @@ int TaskModel::Impl::MatchPin(const detail::TaskWinInfo& info) const
     // is not its browser.
     if (!info.exePath.empty() && !info.webApp) {
         auto jt = pinByTarget.find(Lower(info.exePath));
-        if (jt != pinByTarget.end() && jt->second < pins.size())
+        if (jt != pinByTarget.end() && jt->second < pins.size()) {
+            // Control Panel has a separate shell identity, even though Explorer hosts it.
+            if (pins[jt->second].plainExplorer && !info.aumid.empty())
+                return -1;
             return static_cast<int>(jt->second);
+        }
     }
     // A window without an identity of its own, of a program its pinned launcher started.
     if (!info.launcher.empty()) {
@@ -556,17 +560,19 @@ void FillTaskMetaFromRecord(TaskMeta& m, const std::wstring& key, const TaskScan
     }
     if (IsInstalledWebApp(r.info.aumid, r.info.relaunchCommand))
         m.source.installedWebApp = true;
-    if (m.source.exePath.empty())
+    if (m.source.exePath.empty() ||
+        (m.source.exePath != r.info.exePath && !VersionedAppRoot(m.source.exePath).empty() && PinMatchesSubdirLauncherExe(m.source.exePath, r.info.exePath)))
         m.source.exePath = r.info.exePath;
-    if (m.source.aumid.empty())
+    const bool pinned = UsePinnedIdentity(m.source.pinPath, m.source.webApp);
+    if (!pinned && m.source.aumid.empty())
         m.source.aumid = r.info.aumid;
     if (m.relaunchCommand.empty() && !r.info.relaunchCommand.empty())
         m.relaunchCommand = r.info.relaunchCommand;
-    if (m.source.relaunchIcon.empty() && !r.info.relaunchIcon.empty())
+    if (!pinned && m.source.relaunchIcon.empty() && !r.info.relaunchIcon.empty())
         m.source.relaunchIcon = r.info.relaunchIcon;
     if (m.source.relaunchName.empty() && !r.info.relaunchName.empty())
         m.source.relaunchName = r.info.relaunchName;
-    m.source.hwnds.push_back(r.hwnd);
+    m.source.windows.push_back({r.hwnd, r.info.pid});
     const uint32_t targetPid = IsMultiInstanceMessenger(key) || IsMultiInstanceMessenger(r.info.exePath) ? r.info.pid : 0;
     const uint64_t targetCreated = targetPid ? r.info.created : 0;
     if (std::ranges::none_of(m.processTargets, [&](const AppProcessIdentity& target) {

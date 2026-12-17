@@ -234,6 +234,18 @@ jobs:
             throw "Expected CTest JUnit XML at $junitPath"
           }
           if ($ctestExit) { exit $ctestExit }
+      - name: Measure native coverage and catalog search time
+        shell: pwsh
+        run: ./tools/ci/native-quality.ps1
+      - name: Upload native quality results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-quality
+          path: |
+            test-results/native-coverage.xml
+            test-results/native-quality.md
+          if-no-files-found: warn
       - name: Run settings and localization checks
         shell: pwsh
         run: |

@@ -207,7 +207,7 @@ std::vector<CatalogApp> AppCatalog::Apps() const
     return apps_;
 }
 
-std::vector<CatalogApp> AppCatalog::StartApps() const
+AppCatalog::StartSnapshot AppCatalog::StartIndex() const
 {
     std::lock_guard g(mutex_);
     return startApps_;
@@ -354,14 +354,14 @@ void AppCatalog::RunRefresh(bool forceLayout, uint64_t layoutSeq)
     {
         std::lock_guard g(mutex_);
         apps_ = std::move(apps);
-        startApps_ = std::move(startApps);
+        startApps_ = std::make_shared<const std::vector<CatalogApp>>(std::move(startApps));
         startPins_ = std::move(pins);
         startPinGroups_ = std::move(pinGroups);
         startFolders_ = std::move(folders);
         cache_.liveIds.clear();
         for (const auto& app : apps_)
             cache_.liveIds.insert(app.id);
-        for (const auto& app : startApps_)
+        for (const auto& app : *startApps_)
             cache_.liveIds.insert(app.id);
         for (const auto& app : startPins_)
             cache_.liveIds.insert(app.id);
@@ -389,8 +389,8 @@ void AppCatalog::RunIconJob(const IconKey& job)
     std::wstring target = ShellTarget(job.first);
     {
         std::lock_guard g(mutex_);
-        const auto app = std::ranges::find_if(startApps_, [&](const CatalogApp& a) { return a.id == job.first && a.searchOnly; });
-        if (app != startApps_.end())
+        const auto app = std::ranges::find_if(*startApps_, [&](const CatalogApp& a) { return a.id == job.first && a.searchOnly; });
+        if (app != startApps_->end())
             target = SystemSearchIconTarget(*app);
     }
     LoadShellImage(target, job.second, img);

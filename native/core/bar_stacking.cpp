@@ -79,9 +79,10 @@ bool AllowRaise(std::map<HWND, std::pair<int, ULONGLONG>>& raises, HWND target)
 
 bool TrayOverlaps(HWND tray, const RECT& bar, RECT& trayRect)
 {
+    // Keep-window mode leaves Explorer's HWND visible and moving, but with no pixels (#473).
     RECT overlap{};
     return tray && IsWindowVisible(tray) && GetWindowRect(tray, &trayRect) && IntersectRect(&overlap, &trayRect, &bar) && overlap.right - overlap.left > 2 &&
-           overlap.bottom - overlap.top > 2;
+           overlap.bottom - overlap.top > 2 && !IsCleared(tray);
 }
 
 TrayAction GuardTrayTaskbar(HWND visual, HWND input, HWND tray, bool trayOver, bool trayAbove, const RECT& trayRect, const RECT& ours, bool& belowTray,

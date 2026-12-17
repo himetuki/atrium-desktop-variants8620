@@ -113,6 +113,7 @@ public:
     bool Add(WidgetKind kind, WidgetSize size, const std::wstring& displayId = {});
     void ClearAddTarget();
     void OnShellRestart();
+    void ReconnectMedia();
     static bool ParseNames(const std::wstring& kind, const std::wstring& size, WidgetKind& outKind, WidgetSize& outSize);
 
     std::function<void()> onCalendar;    // a calendar widget was clicked

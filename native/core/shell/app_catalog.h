@@ -12,6 +12,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -62,7 +63,9 @@ public:
     StartLayoutRefreshStatus StartLayoutStatus() const;
     bool Loaded() const;
     std::vector<CatalogApp> Apps() const; // sorted by name (user locale)
-    std::vector<CatalogApp> StartApps() const; // apps plus the worker's Windows settings/tool index
+    using StartSnapshot = std::shared_ptr<const std::vector<CatalogApp>>;
+    StartSnapshot StartIndex() const;
+    std::vector<CatalogApp> StartApps() const { return *StartIndex(); } // apps plus the worker's Windows settings/tool index
     // Pinned to the Windows start menu (not the taskbar: those are the bar's pins).
     std::vector<CatalogApp> StartPins() const;
     // Windows 10 start menu groups/folders (empty on Windows 11).
@@ -116,7 +119,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<CatalogApp> apps_, startPins_;
-    std::vector<CatalogApp> startApps_;
+    StartSnapshot startApps_ = std::make_shared<const std::vector<CatalogApp>>();
     std::vector<CatalogFolder> startPinGroups_, startFolders_;
     // Worker only: the exported layout and the layout file's time it is from.
     std::vector<std::pair<std::wstring, std::wstring>> layout_; // key (packagedAppId | desktopAppLink), value

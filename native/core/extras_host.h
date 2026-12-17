@@ -43,6 +43,11 @@ public:
     void OnBarRetiring(const Bar* bar);
     void OnCatalogChanged(bool listChanged = true);
     void ClosePopups();
+    void ReconnectMedia()
+    {
+        if (media_)
+            media_->Reconnect();
+    }
     bool AnyPopupVisible() const;
     void Shutdown(); // before the bars go: the media watcher's thread ends
 

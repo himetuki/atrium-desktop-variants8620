@@ -142,6 +142,7 @@ add_library(atrium_core_lib STATIC
     ui/folder_stack_popup.cpp
     ui/genie_minimize.cpp
     ui/glass_menu.cpp
+    ui/kit.cpp
     ui/menu_bar.cpp
     ui/menu_bar_paint.cpp
     ui/ime_bubble.cpp
@@ -155,6 +156,8 @@ add_library(atrium_core_lib STATIC
     ui/launchpad_drag.cpp
     ui/now_playing_card.cpp
     ui/spotlight.cpp
+    ui/spotlight_input.cpp
+    ui/spotlight_paint.cpp
     ui/stage_host.cpp
     ui/stage_manager.cpp
     ui/stage_layout.cpp
@@ -179,8 +182,10 @@ add_library(atrium_core_lib STATIC
     render/bar_painter.cpp
     render/bar_extras_painter.cpp
     render/battery_glyph.cpp
+    render/paint.cpp
     render/ime_glyph.cpp
     render/hover_wave.cpp
+    render/icon.cpp
     render/capture.cpp
     render/window_capture.cpp
     render/desktop_backdrop.cpp

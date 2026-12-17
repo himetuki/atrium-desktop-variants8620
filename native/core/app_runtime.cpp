@@ -395,14 +395,14 @@ void UpdateStatus()
         g_app.status->Refresh();
 }
 
-void ToggleTray(RECT)
+void ToggleTray(RECT anchor)
 {
-    TogglePopup(*g_app.trayPanel, [] { g_app.trayPanel->Open(ActiveBar().EntryRect(L"#tray"), ActiveBar().BarRect(), ActiveBar().PreviousForeground()); });
+    TogglePopup(*g_app.trayPanel, [anchor] { g_app.trayPanel->Open(anchor, ActiveBar().BarRect(), ActiveBar().PreviousForeground()); });
 }
 
-void ToggleControl(RECT)
+void ToggleControl(RECT anchor)
 {
-    TogglePopup(*g_app.control, [] { g_app.control->Open(ActiveBar().EntryRect(L"#status"), ActiveBar().BarRect()); });
+    TogglePopup(*g_app.control, [anchor] { g_app.control->Open(anchor, ActiveBar().BarRect()); });
 }
 
 void ToggleCalendar()
@@ -554,7 +554,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     StartShellLaunch();
     g_app.bar = std::make_unique<Bar>(instance, g_app.capturable);
     g_app.activeBar = g_app.bar.get();
-    Surface::SetGlassHost(g_app.bar.get());
+    Surface::SetGlassHost(PublishGlassPanel);
     Surface::SetCapturable(g_app.capturable);
     g_app.menu = std::make_unique<GlassMenu>(instance);
     StartJumpListIndex(settings.windowsContextMenu);

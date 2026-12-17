@@ -53,19 +53,36 @@ bool IsPopupBarEntry(const std::wstring& hit)
            hit == kStacksKey || hit == kMusicKey || hit == kMoreKey;
 }
 
-bool IsDismissableForegroundMenu(HWND fg, HWND barInput, HWND barVisual)
+// The Windows 11 network flyout keeps foreground ownership even after MA_ACTIVATE
+// (#488). Ask its focused XAML child to dismiss on press, before the release
+// switches apps. Never send Escape to the global input queue.
+void DismissControlCenter(HWND flyout, DWORD thread)
+{
+    GUITHREADINFO gui{sizeof(gui)};
+    if (!GetGUIThreadInfo(thread, &gui) || !IsChild(flyout, gui.hwndFocus))
+        return;
+    const UINT scan = MapVirtualKeyW(VK_ESCAPE, MAPVK_VK_TO_VSC);
+    PostMessageW(gui.hwndFocus, WM_KEYDOWN, VK_ESCAPE, MAKELPARAM(1, scan));
+    PostMessageW(gui.hwndFocus, WM_KEYUP, VK_ESCAPE, MAKELPARAM(1, scan | KF_REPEAT | KF_UP));
+}
+
+bool DismissForegroundMenu(HWND fg, HWND barInput, HWND barVisual)
 {
     if (!fg || fg == barInput || fg == barVisual || !IsWindow(fg))
         return false;
     DWORD pid = 0;
-    GetWindowThreadProcessId(fg, &pid);
+    const DWORD thread = GetWindowThreadProcessId(fg, &pid);
     if (pid == GetCurrentProcessId())
         return true; // any Atrium popup or GlassMenu
     wchar_t cls[64] = {};
     GetClassNameW(fg, cls, int(std::size(cls)));
+    if (wcscmp(cls, L"ControlCenterWindow") == 0) {
+        DismissControlCenter(fg, thread);
+        return true;
+    }
     if (wcscmp(cls, L"#32768") == 0 || wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
         wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0 || wcscmp(cls, L"NotifyIconOverflowWindow") == 0 ||
-        wcscmp(cls, L"Xaml_WindowedPopupClass") == 0)
+        wcscmp(cls, L"Xaml_WindowedPopupClass") == 0 || wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0)
         return true;
     const LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
     const LONG_PTR ex = GetWindowLongPtrW(fg, GWL_EXSTYLE);
@@ -77,7 +94,7 @@ bool IsDismissableForegroundMenu(HWND fg, HWND barInput, HWND barVisual)
 LRESULT Bar::HandleMouseActivate(HWND h, LPARAM l)
 {
     onInteract();
-    // Never take focus from the user's app when clicking app icons, IME, Show Desktop, or empty
+    // Keep focus on the user’s app for ordinary app clicks, IME, Show Desktop, or empty
     // bar space with no menu open. Activate for popup-opening entries (so existing menus dismiss
     // and the new panel opens in one click with legal foreground rights) and for empty bar space
     // while a popup/tray menu is in front (#458).
@@ -92,7 +109,8 @@ LRESULT Bar::HandleMouseActivate(HWND h, LPARAM l)
             previousForeground_ = nullptr;
         return MA_ACTIVATE;
     }
-    if (hit.empty() && HIWORD(l) == WM_LBUTTONDOWN && IsDismissableForegroundMenu(GetForegroundWindow(), input_, visual_))
+    // A normal foreground app must retain focus until the click decides whether to minimize it.
+    if (HIWORD(l) == WM_LBUTTONDOWN && (hit.empty() || !IsEntry(hit)) && DismissForegroundMenu(GetForegroundWindow(), input_, visual_))
         return MA_ACTIVATE;
     return MA_NOACTIVATE;
 }
@@ -247,6 +265,7 @@ void Bar::HandleButtonUp(UINT m, WPARAM w, POINT pt)
 // A click on one of the bar's own entries: what it opens, above its rectangle.
 void Bar::ClickEntry(const std::wstring& key)
 {
+    onInteract(); // Bind even when no mouse move/activation preceded the click (#466).
     const RECT anchor = EntryRect(key);
     if (key == kMoreKey && onOverflow)
         onOverflow(hidden_, anchor);
@@ -808,21 +827,21 @@ void Bar::ShowTooltip()
         return;
     }
     const int margin = Px(8, scale_);
-    const float maxTextW = std::min(320.f, float(mi.rcWork.right - mi.rcWork.left - 2 * margin) / scale_ - 2 * kTooltipPadX);
+    const float maxTextW = std::min(320.f - 2 * kTooltipPadX, float(mi.rcWork.right - mi.rcWork.left - 2 * margin) / scale_ - 2 * kTooltipPadX);
     winrt::com_ptr<IDWriteTextFormat> format;
     winrt::com_ptr<IDWriteTextLayout> layout;
     // UiTextFormat/UiTextLayout take physical pixels: the tooltip's size is
     // DIP, so measure at the monitor's scale and divide the metrics back.
-    if (FAILED(UiTextFormat(dwrite_.get(), kTooltipFont * scale_, DWRITE_FONT_WEIGHT_MEDIUM, format.put())))
+    if (FAILED(UiTextFormat(dwrite_.get(), kTooltipFont * scale_, DWRITE_FONT_WEIGHT_NORMAL, format.put())))
         return;
-    format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     if (FAILED(UiTextLayout(dwrite_.get(), text, format.get(), maxTextW * scale_, 1000 * scale_, layout.put())))
         return;
     DWRITE_TEXT_METRICS metrics{};
     layout->GetMetrics(&metrics);
     tooltipText_ = std::move(text);
     tooltipSize_ = D2D1::SizeF(std::min(maxTextW, std::ceil(metrics.widthIncludingTrailingWhitespace / scale_)) + 2 * kTooltipPadX,
-                               std::max(kTooltipMinH, std::ceil(metrics.height / scale_) + 2 * kTooltipPadY));
+                               std::max(kTooltipMinH, std::ceil(metrics.height / scale_) + 2 * design::kSpaceXs));
     const int w = Px(tooltipSize_.width, scale_), h = Px(tooltipSize_.height, scale_);
     const int minX = int(mi.rcWork.left) + margin, maxX = std::max(minX, int(mi.rcWork.right) - margin - w);
     const int minY = int(mi.rcWork.top) + margin, maxY = std::max(minY, int(mi.rcWork.bottom) - margin - h);
@@ -837,7 +856,7 @@ void Bar::ShowTooltip()
         left = std::max(minX, int(tip.x) - w - margin);
     const bool tail = edge_ == BarEdge::Bottom;
     const RECT rect{left, top, left + w, top + h + (tail ? Px(kTooltipTailH, scale_) : 0)};
-    const float radius = std::min(16.f, tooltipSize_.height / 2);
+    const float radius = std::min(design::kRadiusM, tooltipSize_.height / 2);
     tooltip_->SetRadius(radius);
     if (tail) {
         tooltipTailX_ = std::clamp(float(tip.x - left) / scale_, 0.f, tooltipSize_.width);

@@ -1,6 +1,4 @@
-// The Do Not Disturb profile Atrium's "hide system banners" setting selects:
-// anything short of alarms-only lets priority notifications (a system toast
-// for a newly inserted USB drive, for example) through.
+// Do Not Disturb ownership and restoration across Windows profile generations.
 
 #include "shell/system_chrome.h"
 
@@ -9,6 +7,16 @@
 #include <string>
 
 namespace {
+
+TEST(QuietProfileTest, ModernDndPreservesExistingProfiles)
+{
+    using namespace atrium;
+    const auto* target = QuietTarget(26300);
+    EXPECT_STREQ(QuietTarget(19045), kQuietProfile);
+    EXPECT_EQ(PlanQuiet(kQuietProfileOff, true, false, {}, target).profile, kPriorityProfile);
+    EXPECT_EQ(PlanQuiet(kPriorityProfile, true, false, {}, target).action, QuietAction::None);
+    EXPECT_EQ(PlanQuiet(kQuietProfile, true, false, {}, target).action, QuietAction::None);
+}
 
 TEST(QuietProfileTest, PlanQuietTransitions)
 {

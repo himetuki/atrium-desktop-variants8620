@@ -12,12 +12,14 @@
 #include <cstdarg>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
 using namespace atrium::index;
 
+constexpr wchar_t kSyntheticUser[] = L"Benchmark";
 FILE* g_outFile = stdout;
 
 void PrintUtf8(const wchar_t* fmt, ...)
@@ -81,7 +83,7 @@ void PopulateSyntheticVolume(VolumeStore& store, size_t count)
     store.Upsert(14, 13, L"amd64_microsoft-windows", kFlagFolder);
     store.Upsert(15, 14, L"kernel32.dll", 0);
     store.Upsert(20, kRoot, L"Users", kFlagFolder);
-    store.Upsert(21, 20, L"Lenovo", kFlagFolder);
+    store.Upsert(21, 20, kSyntheticUser, kFlagFolder);
     store.Upsert(22, 21, L"Documents", kFlagFolder);
     store.Upsert(23, 22, L"2026年度报告.docx", 0);
     store.Upsert(24, 21, L"Pictures", kFlagFolder);
@@ -99,15 +101,17 @@ void PopulateSyntheticVolume(VolumeStore& store, size_t count)
     store.ShrinkToFit();
 }
 
-void RunQueries(const std::vector<const VolumeStore*>& stores, bool doLazyStat)
+bool RunQueries(const std::vector<const VolumeStore*>& stores, bool synthetic)
 {
+    bool passed = true;
     QueryContext ctx;
-    ctx.userProfileDir = CurrentUserProfileDir();
     ctx.profilesRootDir = L"C:\\Users";
+    // The synthetic documents belong to the fixture user, regardless of the runner's account.
+    ctx.userProfileDir = synthetic ? ctx.profilesRootDir + L"\\" + kSyntheticUser : CurrentUserProfileDir();
     ctx.maxResults = 50;
 
-    const std::vector<std::wstring> queries = {L"kernel32", L"dll", L"报告", L"\\Users\\ docx", L"ext:png"};
-    for (const std::wstring& q : queries) {
+    constexpr std::pair<const wchar_t*, uint64_t> kQueries[] = {{L"kernel32", 2}, {L"dll", 100002}, {L"报告", 1}, {L"\\Users\\ docx", 1}, {L"ext:png", 100001}};
+    for (const auto& [q, expected] : kQueries) {
         const ParsedQuery pq = ParseQuery(q);
         // Cold run
         const auto t0 = std::chrono::steady_clock::now();
@@ -128,14 +132,21 @@ void RunQueries(const std::vector<const VolumeStore*>& stores, bool doLazyStat)
         const double medianMs = samples[samples.size() / 2];
 
         double statMs = 0.0;
-        if (doLazyStat) {
+        if (synthetic) {
+            if (res.totalMatches != expected || res.items.empty()) {
+                PrintUtf8(L"\nQuery: \"%ls\" expected %llu synthetic matches and a nonempty result page\n", q, static_cast<unsigned long long>(expected));
+                passed = false;
+            }
+            if (medianMs > 75.0)
+                passed = false;
+        } else {
             const auto st0 = std::chrono::steady_clock::now();
             PopulateLazyMetadata(res.items, 50);
             const auto st1 = std::chrono::steady_clock::now();
             statMs = std::chrono::duration<double, std::milli>(st1 - st0).count();
         }
 
-        PrintUtf8(L"\nQuery: \"%ls\"  matches=%llu  returned=%zu  cold=%.2f ms  median=%.2f ms  lazyStat50=%.2f ms\n", q.c_str(),
+        PrintUtf8(L"\nQuery: \"%ls\"  matches=%llu  returned=%zu  cold=%.2f ms  median=%.2f ms  lazyStat50=%.2f ms\n", q,
                   static_cast<unsigned long long>(res.totalMatches), res.items.size(), coldMs, medianMs, statMs);
         const size_t show = std::min<size_t>(res.items.size(), 5);
         for (size_t i = 0; i < show; ++i) {
@@ -143,6 +154,7 @@ void RunQueries(const std::vector<const VolumeStore*>& stores, bool doLazyStat)
                       static_cast<unsigned long long>(res.items[i].size));
         }
     }
+    return passed;
 }
 
 } // namespace
@@ -150,12 +162,15 @@ void RunQueries(const std::vector<const VolumeStore*>& stores, bool doLazyStat)
 int wmain(int argc, wchar_t** argv)
 {
     SetConsoleOutputCP(CP_UTF8);
-    bool synthetic = false;
+    bool synthetic = false, check = false;
     wchar_t singleDrive = 0;
     std::wstring outPath;
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view arg(argv[i]);
-        if (arg == L"--synthetic")
+        if (arg == L"--check-synthetic") {
+            synthetic = true;
+            check = true;
+        } else if (arg == L"--synthetic")
             synthetic = true;
         else if (arg == L"--out" && i + 1 < argc)
             outPath = argv[++i];
@@ -186,9 +201,13 @@ int wmain(int argc, wchar_t** argv)
                   static_cast<double>(ownedStores.back()->MemoryBytes()) / static_cast<double>(ownedStores.back()->Size()),
                   static_cast<double>(delta) / (1024.0 * 1024.0), static_cast<double>(delta) / static_cast<double>(ownedStores.back()->Size()));
         const std::vector<const VolumeStore*> ptrs = {ownedStores.back().get()};
-        RunQueries(ptrs, false);
+        const bool queriesPassed = RunQueries(ptrs, synthetic);
         if (openedOut)
             std::fclose(openedOut);
+        // Keep the million-file synthetic index compact and interactive, including
+        // on a two-core runner. Never benchmark a user's disk for this check.
+        if (check && (!queriesPassed || ownedStores.back()->Size() < 1000000 || ownedStores.back()->MemoryBytes() > 56 * ownedStores.back()->Size()))
+            return 1;
         return 0;
     }
 
@@ -246,7 +265,7 @@ int wmain(int argc, wchar_t** argv)
     ptrs.reserve(ownedStores.size());
     for (const auto& s : ownedStores)
         ptrs.push_back(s.get());
-    RunQueries(ptrs, true);
+    RunQueries(ptrs, synthetic);
     if (openedOut)
         std::fclose(openedOut);
     return 0;

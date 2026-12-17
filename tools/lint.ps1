@@ -397,8 +397,8 @@ function Get-NativeCodeLines([string[]]$lines) {
 }
 
 # Who may include whom. Root headers are either foundation (anyone) or composition (root only).
-$foundation = 'bar_edge.h', 'clock.h', 'icon_image.h', 'localization.h', 'localization_format.h', 'log.h', 'motion.h', 'notice.h', 'posted.h', 'resource.h',
-    'control_rows.h', 'pinned_app.h', 'settings.h', 'stage_excluded.h', 'status.h', 'win32_path.h'
+$foundation = 'bar_edge.h', 'clock.h', 'design_tokens.h', 'icon_image.h', 'localization.h', 'localization_format.h', 'log.h', 'motion.h',
+    'notice.h', 'posted.h', 'resource.h', 'control_rows.h', 'pinned_app.h', 'settings.h', 'stage_excluded.h', 'status.h', 'win32_path.h'
 $layers = @{ render = @(); shell = @(); ui = @('render', 'shell') }
 # Configuration macros set before the headers that read them; any other value is a constexpr.
 $configMacros = 'SECURITY_WIN32', 'WIN32_LEAN_AND_MEAN', 'NOMINMAX', 'IDI_ATRIUM'
@@ -485,6 +485,18 @@ foreach ($rel in $native) {
     $codeLines = Get-NativeCodeLines $lines
     $coreRel = if ($rel.StartsWith('native/core/')) { $rel.Substring(12) } else { '' }
     $from = if ($coreRel.Contains('/')) { $coreRel.Split('/')[0] } else { '' }
+    # Production workers outlive the launching stack. Inspect across lines so
+    # wrapping the invocation doesn't hide an implicit reference capture.
+    if ($rel -match '^native/(core|indexer)/') {
+        $source = $codeLines -join "`n"
+        $thread = '\bstd::j?thread\s*(?:\w+\s*)?[({]'
+        $post = '(?:\.|->)Post\s*\(\s*(?:\{\s*\}\s*,\s*)?'
+        $worker = "(?:$thread|$post)\s*\[\s*&\s*(?=,|\])"
+        foreach ($hit in [regex]::Matches($source, $worker)) {
+            $lineNumber = 1 + [regex]::Matches($source.Substring(0, $hit.Index), "`n").Count
+            Fail "$($rel):$lineNumber" 'thread-capture' 'capture worker inputs by value or make the lifetime of each borrowed object explicit'
+        }
+    }
     $isCoreHeader = $coreRel -and $rel -match '\.h$'
     if ($rel -match '\.h$' -and $lines.Count -and $lines[0] -notmatch '^// ') { Fail "${rel}:1" 'header-comment' 'begin with what the header is for' }
     $ppStack = [System.Collections.Generic.List[string]]::new()

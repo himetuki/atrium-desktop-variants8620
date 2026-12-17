@@ -3,7 +3,7 @@
 Thanks for your interest. The most valuable contributions to Atrium right now are:
 
 - **Reports from other machines**: stable Windows 11 builds, multiple monitors, HDR, high refresh rates, desktop icons enabled, AMD/NVIDIA-only systems. Describe what you saw and attach `%LOCALAPPDATA%\Atrium\logs\core.log` to an issue.
-- **Design review**: the design language is in [docs/DESIGN.md](docs/DESIGN.md).
+- **Design review**: the design guidelines are in [docs/DESIGN_EN.md](docs/DESIGN_EN.md) ([简体中文](docs/DESIGN.md)), the control library in [docs/CONTROLS_EN.md](docs/CONTROLS_EN.md) ([简体中文](docs/CONTROLS.md)), and the icon masters in [assets/icons](assets/icons).
 - **Compatibility reports** for tray icons, task grouping and Show Desktop behaviour with specific applications.
 
 ## Ground rules
@@ -34,6 +34,7 @@ Run these from the repository root before opening a pull request:
 
 # Native unit tests & settings / localization checks
 ctest --test-dir native/build/win-x64 --output-on-failure --timeout 60
+./tools/ci/native-quality.ps1
 dotnet run --project tests/SettingsChecks/SettingsChecks.csproj -c Release -- --core-normalizer native/build/win-x64/tests/display_settings_tests.exe
 dotnet run --project tests/LocalizationChecks -c Release
 ./tools/check-localization.ps1
@@ -43,6 +44,12 @@ dotnet run --project tests/LocalizationChecks -c Release
 ./tools/lint.ps1 -Tidy -DotNet -BuildDir native/build/win-x64
 ./tools/tests/lint.tests.ps1
 ```
+
+The Release quality check uses Visual Studio's Microsoft.CodeCoverage.Console. It counts unique executable lines in `native/core` and `native/indexer` linked into `atrium_unit_tests`. It excludes test code, dependencies and code absent from that binary. CI publishes the raw Cobertura file and a filtered summary. The initial minimums are 58% and 10,500 covered lines.
+
+The same check measures the median time to search 1,000 applications (2 ms budget) and to run each of five queries against a synthetic million-file index (75 ms budget). The index store has a 56-byte budget per record. Reproduce regressions in Release and inspect the measured workload before changing a budget.
+
+Production threads and queued jobs must capture inputs explicitly. Keep UI state on the window thread, pass worker inputs by value, and join workers before destroying objects they borrow.
 
 If your change touches `Update.ps1`, `Uninstall.ps1`, or packaging scripts, also run:
 
@@ -59,6 +66,6 @@ If your change touches `Update.ps1`, `Uninstall.ps1`, or packaging scripts, also
 3. Make sure `./tools/build.ps1` (native core, settings app, portable package) passes, and try the change on the running desktop.
 4. Describe how you verified the change and on which Windows build.
 
-Documents under `docs/` are currently written in Chinese; English contributions and translations are welcome.
+The design guidelines and the control library have English versions; the other documents under `docs/` are currently written in Chinese, and English contributions and translations are welcome.
 
 By contributing you agree that your contributions are licensed under the [MIT License](LICENSE).

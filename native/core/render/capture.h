@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <utility>
 
 namespace atrium {
 
@@ -109,7 +110,7 @@ public:
     // elsewhere: DXGI lists the monitor under another GPU (a hybrid laptop
     // that placed this process on the discrete one) - see PreferPowerSavingGpu.
     static std::unique_ptr<DuplicationCapture> Create(const Gpu& gpu, HMONITOR monitor, HRESULT& why, bool& elsewhere);
-    explicit DuplicationCapture(Tag) {}
+    DuplicationCapture(Tag, Gpu gpu, HMONITOR monitor) : gpu_(std::move(gpu)), monitor_(monitor) {}
     ~DuplicationCapture() override;
     DuplicationCapture(const DuplicationCapture&) = delete;
     DuplicationCapture& operator=(const DuplicationCapture&) = delete;
@@ -117,18 +118,23 @@ public:
     ID3D11Texture2D* Acquire() override;
     void Release() override;
     bool RequiresPolling() const override { return !paused_ && dup_ != nullptr; }
-    bool Lost() const override { return lost_; }
+    bool Lost() const override { return state_ == State::Lost; }
     bool KeepsOwnWindowsOut() const override { return true; }
     float SdrWhiteScale() const override { return sdrWhiteScale_; }
     void SetPaused(bool paused) override;
     static bool Temporary(HRESULT why);
 
 private:
+    enum class State { Starting, Streaming, Reopen, Lost };
+    bool Open(HRESULT& why, bool& elsewhere);
+    void OnFailure(HRESULT hr);
+
+    Gpu gpu_;
     winrt::com_ptr<IDXGIOutputDuplication> dup_;
     winrt::com_ptr<ID3D11Texture2D> texture_;
     HMONITOR monitor_ = nullptr;
     bool acquired_ = false;
-    bool lost_ = false;
+    State state_ = State::Starting;
     bool paused_ = false;
     bool baselineAdvancedColor_ = false;
     float sdrWhiteScale_ = 1.0f;

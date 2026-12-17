@@ -68,6 +68,7 @@ add_executable(atrium_unit_tests
     system_search_identity.cpp
     system_settings_parser.cpp
     taskbar_audio.cpp
+    text_selection.cpp
     tray_click.cpp
     tray_host_exit.cpp
     tray_interaction.cpp
@@ -82,10 +83,19 @@ add_executable(atrium_unit_tests
     win32_path.cpp
     window_snapshot.cpp)
 target_link_libraries(atrium_unit_tests PRIVATE atrium_core_lib GTest::gtest_main)
+if(MSVC AND NOT ATRIUM_ASAN)
+    # Retain relocations for native coverage instrumentation of the test binary only.
+    target_link_options(atrium_unit_tests PRIVATE "$<$<CONFIG:Release>:/PROFILE>")
+endif()
 add_dependencies(atrium_unit_tests atrium_indexer)
 gtest_discover_tests(atrium_unit_tests
     DISCOVERY_MODE PRE_TEST
     PROPERTIES LABELS "unit" TIMEOUT 30)
+
+if(NOT ATRIUM_ASAN AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_executable(atrium_search_benchmark search_benchmark.cpp)
+    target_link_libraries(atrium_search_benchmark PRIVATE atrium_core_lib)
+endif()
 
 add_executable(atrium_render_tests
     render/render_test_env.cpp
