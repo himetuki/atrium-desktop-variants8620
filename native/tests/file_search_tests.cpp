@@ -411,6 +411,42 @@ TEST(FileSearchClientTest, ServiceResultsDoNotDependOnUserFolderFallback)
     std::filesystem::remove_all(cacheDir, ec);
 }
 
+TEST(FileSearchClientTest, ImmediateFallbackQueryWaitsForFirstReadyRoot)
+{
+    wchar_t tempBuf[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempBuf);
+    const std::filesystem::path root =
+        std::filesystem::path(tempBuf) / (L"atrium-fb-cold-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    std::filesystem::create_directories(root);
+    for (int i = 0; i < 512; ++i) {
+        const std::filesystem::path file = root / (L"coldmatch_" + std::to_wstring(i) + L".txt");
+        std::ofstream(file) << "x";
+    }
+
+    const MessageWindow win;
+    ASSERT_NE(win.hwnd, nullptr);
+    Options opts;
+    opts.disableService = true;
+    opts.fallbackUserFolders = true;
+    opts.fallbackRootsOverride = {root.wstring()};
+    FileSearch search(win.hwnd, kSearchReadyMsg, std::move(opts));
+    search.Start();
+    // No wait for the builder: the first query itself must survive the cold index and return real hits.
+    const uint32_t qid = search.Query(L"coldmatch", 20);
+    ASSERT_TRUE(WaitForSearchMessage(win.hwnd, qid, 10000));
+    std::vector<Result> hits;
+    uint64_t total = 0;
+    ASSERT_TRUE(search.Take(qid, hits, &total));
+    EXPECT_FALSE(hits.empty());
+    EXPECT_GE(total, static_cast<uint64_t>(hits.size()));
+    for (const Result& hit : hits)
+        EXPECT_NE(hit.path.find(L"coldmatch_"), std::wstring::npos);
+
+    search.Stop();
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
 TEST(FileSearchClientTest, FallbackUserFoldersParityPinyinTypoFiltersDepthAndFrecency)
 {
     wchar_t tempBuf[MAX_PATH]{};

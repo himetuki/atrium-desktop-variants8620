@@ -248,6 +248,7 @@ struct FileSearch::Impl {
     ScopedWinHandle fallbackStopEvent;
     std::vector<std::unique_ptr<FallbackRoot>> fallbackRoots;
     std::thread fallbackBuilderThread;
+    std::mutex fallbackLifecycleMutex;
     std::atomic<bool> fallbackActive{false};
     std::atomic<bool> fallbackIndexing{false};
     std::wstring userProfileDir;
@@ -507,6 +508,23 @@ struct FileSearch::Impl {
         return total;
     }
 
+    bool HasReadyFallbackRoot() const
+    {
+        std::shared_lock listLock(fallbackListMutex);
+        return std::ranges::any_of(fallbackRoots, [](const auto& root) { return root && root->ready.load(std::memory_order_acquire); });
+    }
+
+    bool WaitForFallbackRoot(const PendingQuery& req)
+    {
+        StartFallback();
+        std::unique_lock lock(queryMutex);
+        queryCv.wait(lock, [this, &req] {
+            return queryStop || latestRequestId.load(std::memory_order_acquire) != req.id || !fallbackIndexing.load(std::memory_order_acquire) ||
+                   HasReadyFallbackRoot();
+        });
+        return !queryStop && latestRequestId.load(std::memory_order_acquire) == req.id;
+    }
+
     void UpdateFallbackStatus()
     {
         const uint64_t files = CountFallbackFiles();
@@ -522,11 +540,13 @@ struct FileSearch::Impl {
 
     void StartFallback()
     {
+        std::lock_guard lifecycleLock(fallbackLifecycleMutex);
         if (fallbackActive.exchange(true, std::memory_order_acq_rel))
             return;
         fallbackStopEvent.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!fallbackStopEvent.Valid()) {
             fallbackActive.store(false, std::memory_order_release);
+            queryCv.notify_all();
             return;
         }
 
@@ -537,6 +557,7 @@ struct FileSearch::Impl {
 
     void StopFallback()
     {
+        std::lock_guard lifecycleLock(fallbackLifecycleMutex);
         if (!fallbackActive.exchange(false, std::memory_order_acq_rel))
             return;
         if (fallbackStopEvent.Valid())
@@ -554,6 +575,7 @@ struct FileSearch::Impl {
                 root->watcher.join();
         }
         fallbackIndexing.store(false, std::memory_order_release);
+        queryCv.notify_all();
         fallbackStopEvent.Reset();
     }
 
@@ -596,10 +618,12 @@ struct FileSearch::Impl {
                     UpdateFallbackStatus();
                 });
             });
+            queryCv.notify_all(); // the query worker may be waiting for the first ready root
             UpdateFallbackStatus();
         }
 
         fallbackIndexing.store(false, std::memory_order_release);
+        queryCv.notify_all();
         UpdateFallbackStatus();
     }
 
@@ -766,8 +790,11 @@ struct FileSearch::Impl {
             uint64_t totalMatches = 0;
             if (!req.text.empty() && !IsWslQuery(req.text)) {
                 const bool served = !options.disableService && QueryService(req, results, totalMatches);
-                if (!served && options.fallbackUserFolders)
+                if (!served && options.fallbackUserFolders) {
+                    if (!WaitForFallbackRoot(req))
+                        continue;
                     QueryFallback(req, results, totalMatches);
+                }
             }
 
             if (req.homes && req.id == latestRequestId.load(std::memory_order_acquire))
