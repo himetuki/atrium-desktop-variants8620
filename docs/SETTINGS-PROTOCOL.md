@@ -87,7 +87,7 @@
 | `spotlightIndexer` | bool | | false | 允许使用 Atrium 自带的 `AtriumIndexer` NTFS 索引服务为聚焦搜索提供文件结果。默认关闭。与 `spotlightEverything` 独立：只开本项时由服务提供全盘结果，服务不可用时按原有逻辑回退到个人文件夹；两项都开时 Everything 不可用或查询失败后由本项接管。 |
 | `spotlightEverythingPath` | string | | `""` | 兼容保留的 Everything 路径；SDK 进程间通信不需要此路径。 |
 | `spotlightEverythingTimeoutMs` | number | 500–30000 ms | 5000 | 每次 Everything IPC 查询的超时预算，包含 SDK 3 管道和 SDK 2 回退；文件属性读取等后处理不在该预算内。 |
-| `spotlightEverythingFallback` | string | `userfolders` / `none` | `userfolders` | Everything 启用时的个人文件夹回退。`userfolders`：Everything 进程不可用或查询失败后，若未启用 `spotlightIndexer`（或服务与它的个人文件夹回退都不可用），搜索个人文件夹；`none`：不回退到个人文件夹，此时若也未启用 `spotlightIndexer`，本次请求不返回文件结果。已启用 `spotlightIndexer` 时优先由该服务接管，服务不可用时遵循其自身开关语义。 |
+| `spotlightEverythingFallback` | string | `userfolders` / `none` | `userfolders` | Everything 启用时的个人文件夹回退。`userfolders`：Everything 进程不可用或查询失败后，若未启用 `spotlightIndexer` 则搜索个人文件夹；两项都开时先尝试 AtriumIndexer 服务，服务不可用再搜索个人文件夹。`none`：不回退到个人文件夹；未启用 `spotlightIndexer` 或该服务不可用时，本次请求不返回 Windows 文件结果。WSL 查询不受此回退影响。 |
 | `sidebar` | bool | | false | 侧边栏模块总开关 |
 | `sidebarOnLeft` | bool | | false | 放在屏幕左侧；默认右侧。台前调度开启时不得与 `stageOnRight` 所在一侧相同（设置中心阻止这种组合） |
 | `sidebarClipboard` | bool | | true | 剪贴板分区 |
