@@ -29,12 +29,18 @@ struct Search::Impl {
     std::map<uint32_t, std::vector<filesearch::Result>> ready;
     bool stop = false;
     uint32_t nextId = 1;
+    uint32_t latestId = 0;
     std::thread worker;
 
     explicit Impl(HWND wnd, UINT msg, Options opts) : notify(wnd), message(msg), options(std::move(opts))
     {
         worker = std::thread([this] { Run(); });
     }
+
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl(Impl&&) = delete;
+    Impl& operator=(Impl&&) = delete;
 
     ~Impl()
     {
@@ -52,7 +58,7 @@ struct Search::Impl {
         std::vector<filesearch::Result> results;
         if (text.empty() || maxResults == 0)
             return results;
-        const ipc::Exchange exchange = ipc::Query(text, maxResults, options.timeoutMs);
+        const ipc::Exchange exchange = ipc::Query(text, maxResults, options.timeoutMs, options.target);
         if (!exchange.ok)
             return results;
         results.reserve(std::min(exchange.paths.size(), maxResults));
@@ -87,11 +93,18 @@ struct Search::Impl {
                 pending.pop_front();
             }
             std::vector<filesearch::Result> results = QueryEverything(request.text, request.maxResults);
+            bool publish = false;
             {
                 std::lock_guard lock(mutex);
-                ready[request.id] = std::move(results);
+                if (stop)
+                    return;
+                if (request.id == latestId) {
+                    ready.clear();
+                    ready.emplace(request.id, std::move(results));
+                    publish = true;
+                }
             }
-            if (notify)
+            if (publish && notify)
                 PostMessageW(notify, message, WPARAM(request.id), 0);
         }
     }
@@ -107,7 +120,10 @@ uint32_t Search::Query(const std::wstring& text, size_t maxResults)
 {
     std::lock_guard lock(impl_->mutex);
     const uint32_t id = impl_->nextId++;
+    impl_->latestId = id;
+    impl_->pending.clear();
     impl_->pending.push_back({id, text, maxResults});
+    impl_->ready.clear(); // an unconsumed answer for an older query is dead now
     impl_->wake.notify_one();
     return id;
 }

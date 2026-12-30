@@ -139,6 +139,7 @@ private:
     void QueryChanged(Scope scope, Source source);
     spotlight::Context SearchContext(std::wstring_view query, Scope scope, Source source) const;
     void ResultsChanged(bool noteScroll = false);
+    void EnsureFileSearch();
     void AskFiles();
     bool FilterShown() const;
     void SetScope(Scope scope);   // that one, or all again when it already is

@@ -3,6 +3,7 @@
 // both 1.4 and 1.5 answer). No indexer service is started and no client process is launched.
 #pragma once
 
+#include "shell/everything_ipc.h"
 #include "shell/file_search.h"
 
 #include <windows.h>
@@ -18,6 +19,7 @@ struct Options {
     std::wstring executablePath; // kept for source compatibility; the SDK IPC needs no executable
     DWORD timeoutMs = 5000;      // per query
     size_t maxResults = 200;
+    ipc::Target target; // default Everything endpoints; tests can isolate a server
 };
 
 class Search {

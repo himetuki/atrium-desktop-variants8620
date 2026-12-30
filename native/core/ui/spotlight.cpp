@@ -119,6 +119,16 @@ void Spotlight::SetSearchOptions(const SearchOptions& options)
     fileQueryEverything_ = false;
 }
 
+void Spotlight::EnsureFileSearch()
+{
+    if (fileSearch_)
+        return;
+    filesearch::Options options;
+    options.disableService = !searchOptions_.indexer || searchOptions_.everything;
+    fileSearch_ = std::make_unique<filesearch::FileSearch>(surface_.Hwnd(), kFilesMsg, options);
+    fileSearch_->Start();
+}
+
 Spotlight::~Spotlight()
 {
     if (mouseWatcherToken_ > 0)
@@ -197,12 +207,8 @@ void Spotlight::Open(RECT work, HWND previous)
         mouseWatcherToken_ = KeyboardHook::Instance().AddMouseDownWatcher(surface_.Hwnd(), kOutsideClickMsg);
     lastPaint_ = ClockMs();
     catalog_.Refresh();
-    if (!fileSearch_ && (!searchOptions_.everything || searchOptions_.fallbackUserFolders)) {
-        filesearch::Options options;
-        options.disableService = !searchOptions_.indexer || searchOptions_.everything;
-        fileSearch_ = std::make_unique<filesearch::FileSearch>(surface_.Hwnd(), kFilesMsg, options);
-        fileSearch_->Start();
-    }
+    if (!searchOptions_.everything || searchOptions_.fallbackUserFolders)
+        EnsureFileSearch();
     if (searchOptions_.everything && !everythingSearch_) {
         everything::Options options;
         options.executablePath = searchOptions_.everythingPath;
@@ -357,11 +363,18 @@ void Spotlight::AskFiles()
         return;
     const std::wstring& raw = results_.Query();
     const Source source = results_.EffectiveSource();
-    if (everythingSearch_ && everythingSearch_->Available() && source != Source::Wsl && !filesearch::IsWslQuery(raw)) {
+    const bool wsl = source == Source::Wsl || filesearch::IsWslQuery(raw);
+    if (everythingSearch_ && everythingSearch_->Available() && !wsl) {
         fileQuery_ = everythingSearch_->Query(raw, kFilesMax);
         fileQueryEverything_ = true;
         return;
     }
+    // With no user-folder fallback, Everything owns ordinary Windows file queries.
+    // The file-search backend is still created on demand for WSL, which Everything cannot query.
+    if (searchOptions_.everything && !searchOptions_.fallbackUserFolders && !wsl)
+        return;
+    if (wsl)
+        EnsureFileSearch();
     if (!fileSearch_)
         return;
     std::wstring text = (onlyWsl && !filesearch::IsWslQuery(raw)) ? (L"wsl:" + raw) : raw;

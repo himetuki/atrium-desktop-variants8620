@@ -489,32 +489,49 @@ std::vector<std::uint8_t> BuildSearchRequest(const std::wstring& text, size_t ma
     return out;
 }
 
-bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths)
+namespace {
+
+struct Property {
+    std::uint32_t id = 0;
+    std::uint32_t flags = 0;
+    std::uint8_t type = 0;
+};
+
+struct SearchMetadata {
+    bool is64 = false;
+    size_t viewportCount = 0;
+    std::vector<Property> properties;
+    bool canResolvePath = false;
+};
+
+void NotePathProperty(const Property& property, bool& hasFullPath, bool& hasPath, bool& hasName)
 {
-    paths.clear();
-    if (!data)
-        return false;
-    Reader reader(data, size);
+    if ((property.flags & 0x3u) != 0 || !IsPStringType(property.type))
+        return;
+    if (property.id == kPropertyIdFullPath)
+        hasFullPath = true;
+    else if (property.id == kPropertyIdPath)
+        hasPath = true;
+    else if (property.id == kPropertyIdName)
+        hasName = true;
+}
+
+bool ReadSearchMetadata(Reader& reader, SearchMetadata& metadata)
+{
     std::uint32_t validFlags = 0;
     if (!reader.U32(validFlags))
         return false;
-    const bool is64 = (validFlags & kSearchFlag64Bit) != 0;
-    size_t folderCount = 0;
-    size_t fileCount = 0;
-    if (!reader.SizeT(is64, folderCount) || !reader.SizeT(is64, fileCount))
+    metadata.is64 = (validFlags & kSearchFlag64Bit) != 0;
+    size_t ignored = 0;
+    if (!reader.SizeT(metadata.is64, ignored) || !reader.SizeT(metadata.is64, ignored))
         return false;
-    (void)folderCount;
-    (void)fileCount;
     if ((validFlags & kSearchFlagTotalSize) != 0) {
         std::uint64_t totalSize = 0;
         if (!reader.U64(totalSize))
             return false;
     }
-    size_t viewportOffset = 0;
-    size_t viewportCount = 0;
-    if (!reader.SizeT(is64, viewportOffset) || !reader.SizeT(is64, viewportCount))
+    if (!reader.SizeT(metadata.is64, ignored) || !reader.SizeT(metadata.is64, metadata.viewportCount))
         return false;
-    (void)viewportOffset;
     size_t sortCount = 0;
     if (!reader.Vlq(sortCount) || sortCount > reader.Remaining() / 8)
         return false;
@@ -527,135 +544,134 @@ bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std:
     size_t propertyCount = 0;
     if (!reader.Vlq(propertyCount) || propertyCount > reader.Remaining() / 9)
         return false;
-    struct Property {
-        std::uint32_t id = 0;
-        std::uint32_t flags = 0;
-        std::uint8_t type = 0;
-    };
-    std::vector<Property> properties;
-    properties.reserve(propertyCount);
-    bool canFullPath = false;
-    bool canPathAndName = false;
+    metadata.properties.reserve(propertyCount);
+    bool hasFullPath = false;
     bool hasPath = false;
     bool hasName = false;
     for (size_t i = 0; i < propertyCount; ++i) {
         Property property;
         if (!reader.U32(property.id) || !reader.U32(property.flags) || !reader.U8(property.type))
             return false;
-        if ((property.flags & 0x3u) == 0 && IsPStringType(property.type)) {
-            if (property.id == kPropertyIdFullPath)
-                canFullPath = true;
-            else if (property.id == kPropertyIdPath)
-                hasPath = true;
-            else if (property.id == kPropertyIdName)
-                hasName = true;
-        }
-        properties.push_back(property);
+        NotePathProperty(property, hasFullPath, hasPath, hasName);
+        metadata.properties.push_back(property);
     }
-    canPathAndName = hasPath && hasName;
-    if (viewportCount > reader.Remaining())
+    metadata.canResolvePath = hasFullPath || (hasPath && hasName);
+    if (metadata.viewportCount > reader.Remaining())
         return false;
-    if (viewportCount > 0 && !canFullPath && !canPathAndName)
+    return metadata.viewportCount == 0 || metadata.canResolvePath;
+}
+
+bool SkipPropertyValue(Reader& reader, std::uint8_t type, bool is64)
+{
+    switch (type) {
+    case 0: // NULL
+        return true;
+    case 1:  // BYTE
+    case 20: // BYTE_GET_TEXT
+        return reader.Skip(1);
+    case 2:  // WORD
+    case 18: // WORD_GET_TEXT
+        return reader.Skip(2);
+    case 3:  // DWORD
+    case 4:  // DWORD_FIXED_Q1K
+    case 12: // INT32_FIXED_Q1K
+    case 13: // INT32_FIXED_Q1M
+    case 17: // DWORD_GET_TEXT
+        return reader.Skip(4);
+    case 5: // UINT64
+        return reader.Skip(8);
+    case 6: // UINT128
+        return reader.Skip(16);
+    case 7: // DIMENSIONS (two DWORDs)
+        return reader.Skip(8);
+    case 11: // SIZE_T
+        return reader.Skip(is64 ? 8 : 4);
+    case 16: { // BLOB8
+        std::uint8_t length = 0;
+        return reader.U8(length) && reader.Skip(length);
+    }
+    case 19: { // BLOB16
+        std::uint16_t length = 0;
+        return reader.U16(length) && reader.Skip(length);
+    }
+    default:
+        // We never request PROPVARIANT (21) or vendor-specific types.
+        return false;
+    }
+}
+
+struct ItemTexts {
+    std::string_view fullPath;
+    std::string_view path;
+    std::string_view name;
+    bool hasFullPath = false;
+    bool hasPath = false;
+    bool hasName = false;
+};
+
+bool ReadPropertyValue(Reader& reader, const Property& property, bool is64, ItemTexts& texts)
+{
+    if ((property.flags & 0x3u) != 0) { // FORMAT | HIGHLIGHT: always a pstring
+        std::string_view ignored;
+        return reader.PString(ignored);
+    }
+    if (IsPStringType(property.type)) {
+        std::string_view text;
+        if (!reader.PString(text))
+            return false;
+        if (property.id == kPropertyIdFullPath && !texts.hasFullPath) {
+            texts.fullPath = text;
+            texts.hasFullPath = true;
+        } else if (property.id == kPropertyIdPath && !texts.hasPath) {
+            texts.path = text;
+            texts.hasPath = true;
+        } else if (property.id == kPropertyIdName && !texts.hasName) {
+            texts.name = text;
+            texts.hasName = true;
+        }
+        return true;
+    }
+    return SkipPropertyValue(reader, property.type, is64);
+}
+
+bool ReadSearchItem(Reader& reader, const SearchMetadata& metadata, std::wstring& resolved)
+{
+    std::uint8_t itemFlags = 0;
+    if (!reader.U8(itemFlags))
+        return false;
+    ItemTexts texts;
+    for (const Property& property : metadata.properties) {
+        if (!ReadPropertyValue(reader, property, metadata.is64, texts))
+            return false;
+    }
+    if (texts.hasFullPath) {
+        resolved = Utf8ToWide(reinterpret_cast<const std::uint8_t*>(texts.fullPath.data()), texts.fullPath.size());
+        return true;
+    }
+    if (!texts.hasPath || !texts.hasName)
+        return false;
+    const std::wstring folder = Utf8ToWide(reinterpret_cast<const std::uint8_t*>(texts.path.data()), texts.path.size());
+    const std::wstring name = Utf8ToWide(reinterpret_cast<const std::uint8_t*>(texts.name.data()), texts.name.size());
+    resolved = JoinPath(folder, name);
+    return true;
+}
+
+} // namespace
+
+bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths)
+{
+    paths.clear();
+    if (!data)
+        return false;
+    Reader reader(data, size);
+    SearchMetadata metadata;
+    if (!ReadSearchMetadata(reader, metadata))
         return false;
     std::vector<std::wstring> parsed;
-    for (size_t i = 0; i < viewportCount; ++i) {
-        std::uint8_t itemFlags = 0;
-        if (!reader.U8(itemFlags))
-            return false;
-        (void)itemFlags;
-        std::string_view fullPathText;
-        std::string_view pathText;
-        std::string_view nameText;
-        bool haveFullPath = false;
-        bool havePath = false;
-        bool haveName = false;
-        for (const Property& property : properties) {
-            if ((property.flags & 0x3u) != 0) { // FORMAT | HIGHLIGHT: always a pstring
-                std::string_view ignored;
-                if (!reader.PString(ignored))
-                    return false;
-                continue;
-            }
-            if (IsPStringType(property.type)) {
-                std::string_view text;
-                if (!reader.PString(text))
-                    return false;
-                if (property.id == kPropertyIdFullPath && !haveFullPath) {
-                    fullPathText = text;
-                    haveFullPath = true;
-                } else if (property.id == kPropertyIdPath && !havePath) {
-                    pathText = text;
-                    havePath = true;
-                } else if (property.id == kPropertyIdName && !haveName) {
-                    nameText = text;
-                    haveName = true;
-                }
-                continue;
-            }
-            switch (property.type) {
-            case 0: // NULL
-                break;
-            case 1:  // BYTE
-            case 20: // BYTE_GET_TEXT
-                if (!reader.Skip(1))
-                    return false;
-                break;
-            case 2:  // WORD
-            case 18: // WORD_GET_TEXT
-                if (!reader.Skip(2))
-                    return false;
-                break;
-            case 3:  // DWORD
-            case 4:  // DWORD_FIXED_Q1K
-            case 12: // INT32_FIXED_Q1K
-            case 13: // INT32_FIXED_Q1M
-            case 17: // DWORD_GET_TEXT
-                if (!reader.Skip(4))
-                    return false;
-                break;
-            case 5: // UINT64
-                if (!reader.Skip(8))
-                    return false;
-                break;
-            case 6: // UINT128
-                if (!reader.Skip(16))
-                    return false;
-                break;
-            case 7: // DIMENSIONS (two DWORDs)
-                if (!reader.Skip(8))
-                    return false;
-                break;
-            case 11: // SIZE_T
-                if (!reader.Skip(is64 ? 8 : 4))
-                    return false;
-                break;
-            case 16: { // BLOB8
-                std::uint8_t length = 0;
-                if (!reader.U8(length) || !reader.Skip(length))
-                    return false;
-                break;
-            }
-            case 19: { // BLOB16
-                std::uint16_t length = 0;
-                if (!reader.U16(length) || !reader.Skip(length))
-                    return false;
-                break;
-            }
-            default:
-                // We never request PROPVARIANT (21) or vendor-specific types.
-                return false;
-            }
-        }
+    for (size_t i = 0; i < metadata.viewportCount; ++i) {
         std::wstring resolved;
-        if (haveFullPath) {
-            resolved = Utf8ToWide(reinterpret_cast<const std::uint8_t*>(fullPathText.data()), fullPathText.size());
-        } else if (havePath && haveName) {
-            const std::wstring folder = Utf8ToWide(reinterpret_cast<const std::uint8_t*>(pathText.data()), pathText.size());
-            const std::wstring name = Utf8ToWide(reinterpret_cast<const std::uint8_t*>(nameText.data()), nameText.size());
-            resolved = JoinPath(folder, name);
-        } else {
+        if (!ReadSearchItem(reader, metadata, resolved))
             return false;
-        }
         if (!resolved.empty())
             parsed.push_back(std::move(resolved));
     }
@@ -675,7 +691,7 @@ std::wstring EscapeInstanceName(const std::wstring& instance)
     for (const wchar_t ch : instance) {
         if (ch == L'%' || ch == L':' || ch == L'\\') {
             auto hex = [](unsigned value) -> wchar_t { return static_cast<wchar_t>(value < 10 ? L'0' + value : L'A' + (value - 10)); };
-            const unsigned code = static_cast<unsigned>(ch);
+            const auto code = static_cast<unsigned>(ch);
             escaped += L'%';
             escaped += hex((code >> 4) & 0xf);
             escaped += hex(code & 0xf);
@@ -1027,9 +1043,14 @@ Exchange Query(const std::wstring& text, size_t maxResults, DWORD timeoutMs, con
     Exchange exchange;
     if (text.empty() || maxResults == 0)
         return exchange;
-    const ULONGLONG deadline = GetTickCount64() + std::max<DWORD>(timeoutMs, 1);
+    const ULONGLONG started = GetTickCount64();
+    const DWORD totalMs = std::max<DWORD>(timeoutMs, 1);
+    const ULONGLONG deadline = started + totalMs;
+    // A connected but wedged SDK 3 server must not consume the whole budget:
+    // keep the last third for the SDK 2 transport that Everything 1.4/1.5 also answer.
+    const ULONGLONG sdk3Deadline = started + std::max<DWORD>(1, totalMs - totalMs / 3);
     std::vector<std::wstring> paths;
-    if (QuerySdk3(text, maxResults, deadline, target, paths)) {
+    if (QuerySdk3(text, maxResults, sdk3Deadline, target, paths)) {
         exchange.ok = true;
         exchange.namedPipe = true;
         exchange.paths = std::move(paths);

@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -131,14 +132,15 @@ bool ReadVlq(const Bytes& data, size_t& pos, size_t& value)
 
 size_t ReadSizeT(const Bytes& data, size_t& pos)
 {
-    if (sizeof(size_t) == 8) {
+    if constexpr (sizeof(size_t) == 8) {
         const std::uint64_t value = GetU64(data.data() + pos);
         pos += 8;
         return static_cast<size_t>(value);
+    } else {
+        const std::uint32_t value = GetU32(data.data() + pos);
+        pos += 4;
+        return value;
     }
-    const std::uint32_t value = GetU32(data.data() + pos);
-    pos += 4;
-    return value;
 }
 
 std::string Utf8(const std::wstring& text)
@@ -564,6 +566,139 @@ bool TestWriteFrame(HANDLE pipe, HANDLE event, DWORD code, const std::uint8_t* d
     return TestWriteAll(pipe, event, frame.data(), frame.size());
 }
 
+bool WaitForSearchMessage(UINT message, uint32_t expectedId, std::vector<uint32_t>* seen = nullptr, DWORD timeoutMs = 3000)
+{
+    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    for (;;) {
+        bool got = false;
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == message) {
+                const auto id = static_cast<uint32_t>(msg.wParam);
+                if (seen)
+                    seen->push_back(id);
+                if (id == expectedId)
+                    got = true;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (got)
+            return true;
+        if (GetTickCount64() >= deadline)
+            return false;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    }
+}
+
+// A sequence of SDK 3 pipe instances that holds each response until the test releases it.
+class FakePipeSequence {
+public:
+    explicit FakePipeSequence(size_t requests) : name_(UniqueName()), release_(requests, nullptr), received_(requests, nullptr), requests_(requests)
+    {
+        if (requests == 0)
+            return;
+        for (size_t i = 0; i < requests; ++i) {
+            release_[i] = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            received_[i] = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!release_[i] || !received_[i])
+                return;
+        }
+        HANDLE first = OpenInstance();
+        if (first == INVALID_HANDLE_VALUE)
+            return;
+        ok_ = true;
+        thread_ = std::thread([this, first] { Serve(first); });
+    }
+
+    ~FakePipeSequence()
+    {
+        for (HANDLE event : release_) {
+            if (event)
+                SetEvent(event);
+        }
+        if (thread_.joinable())
+            thread_.join();
+        for (HANDLE event : release_) {
+            if (event)
+                CloseHandle(event);
+        }
+        for (HANDLE event : received_) {
+            if (event)
+                CloseHandle(event);
+        }
+    }
+
+    FakePipeSequence(const FakePipeSequence&) = delete;
+    FakePipeSequence& operator=(const FakePipeSequence&) = delete;
+
+    bool Ok() const { return ok_; }
+    const std::wstring& Name() const { return name_; }
+    bool WaitForRequest(size_t index, DWORD timeoutMs = 3000) const
+    {
+        return index < received_.size() && WaitForSingleObject(received_[index], timeoutMs) == WAIT_OBJECT_0;
+    }
+    void Release(size_t index) { SetEvent(release_[index]); }
+    const Bytes& Request(size_t index) const { return requests_[index]; }
+
+private:
+    static std::wstring UniqueName()
+    {
+        static std::atomic<unsigned> nextId{0};
+        return L"\\\\.\\pipe\\AtriumEverythingTest-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"-" +
+               std::to_wstring(nextId.fetch_add(1));
+    }
+
+    HANDLE OpenInstance() const
+    {
+        return CreateNamedPipeW(name_.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                                PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, nullptr);
+    }
+
+    void Serve(HANDLE pipe)
+    {
+        HANDLE io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!io)
+            return;
+        const Bytes response = MakeSdk3SearchResponse({});
+        for (size_t i = 0; i < requests_.size(); ++i) {
+            if (!TestConnectNamedPipe(pipe, io))
+                break;
+            std::uint8_t header[8]{};
+            if (!TestReadExact(pipe, io, header, sizeof(header)) || GetU32(header) != sdk3::kCommandSearch)
+                break;
+            const DWORD size = GetU32(header + 4);
+            if (size > (1u << 20))
+                break;
+            requests_[i].resize(size);
+            if (!TestReadExact(pipe, io, requests_[i].data(), requests_[i].size()))
+                break;
+            // The next instance is already listening before the caller can submit its next query.
+            HANDLE next = i + 1 < requests_.size() ? OpenInstance() : INVALID_HANDLE_VALUE;
+            SetEvent(received_[i]);
+            if (WaitForSingleObject(release_[i], 5000) != WAIT_OBJECT_0 || !TestWriteFrame(pipe, io, sdk3::kResponseOk, response.data(), response.size())) {
+                if (next != INVALID_HANDLE_VALUE)
+                    CloseHandle(next);
+                break;
+            }
+            CloseHandle(pipe);
+            pipe = next;
+            if (pipe == INVALID_HANDLE_VALUE)
+                break;
+        }
+        if (pipe != INVALID_HANDLE_VALUE)
+            CloseHandle(pipe);
+        CloseHandle(io);
+    }
+
+    std::wstring name_;
+    std::vector<HANDLE> release_;
+    std::vector<HANDLE> received_;
+    std::vector<Bytes> requests_;
+    std::thread thread_;
+    bool ok_ = false;
+};
+
 TEST(EverythingIpcTransportTest, UsesSdk3NamedPipeAndAssemblesFrames)
 {
     const std::wstring pipeName = L"\\\\.\\pipe\\AtriumEverythingTest-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
@@ -672,11 +807,10 @@ struct FakeWindowServer {
     HANDLE ready = nullptr;
     std::thread thread;
 
-    explicit FakeWindowServer(bool legacyOnly)
+    explicit FakeWindowServer(bool legacyOnly) : ready(CreateEventW(nullptr, TRUE, FALSE, nullptr))
     {
         className = L"AtriumEverythingTestServer" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64());
         state.legacyOnly = legacyOnly;
-        ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         thread = std::thread([this] {
             state.threadId = GetCurrentThreadId();
             WNDCLASSEXW windowClass{};
@@ -724,6 +858,44 @@ Target FakeSdk2Target(const std::wstring& className)
     target.sdk2WindowClass = className;
     target.sdk3Pipes = {L"\\\\.\\pipe\\AtriumEverythingTest-Missing-" + std::to_wstring(GetCurrentProcessId())};
     return target;
+}
+
+TEST(EverythingIpcTransportTest, StalledSdk3LeavesBudgetForSdk2)
+{
+    const std::wstring pipeName = L"\\\\.\\pipe\\AtriumEverythingStalled-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    HANDLE stalled = CreateNamedPipeW(pipeName.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 65536,
+                                      65536, 0, nullptr);
+    ASSERT_NE(stalled, INVALID_HANDLE_VALUE);
+    HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ASSERT_NE(release, nullptr);
+    std::atomic<bool> connected{false};
+    std::thread stalledServer([&] {
+        HANDLE io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (io && TestConnectNamedPipe(stalled, io)) {
+            connected.store(true);
+            WaitForSingleObject(release, 5000);
+        }
+        if (io)
+            CloseHandle(io);
+        CloseHandle(stalled);
+    });
+
+    FakeWindowServer fallback(false);
+    Target target;
+    target.sdk2WindowClass = fallback.className;
+    target.sdk3Pipes = {pipeName};
+    const Exchange exchange = Query(L"fake", 2, 1500, target);
+    SetEvent(release);
+    stalledServer.join();
+    CloseHandle(release);
+
+    EXPECT_TRUE(connected.load());
+    EXPECT_TRUE(exchange.ok);
+    EXPECT_FALSE(exchange.namedPipe);
+    ASSERT_EQ(exchange.paths.size(), 2u);
+    EXPECT_EQ(exchange.paths[0], L"C:\\fake\\one.txt");
+    EXPECT_EQ(exchange.paths[1], L"D:\\fake\\two");
+    EXPECT_EQ(fallback.state.requestData, sdk2::kCopyDataQuery2W);
 }
 
 TEST(EverythingIpcTransportTest, FallsBackToSdk2WindowQuery2)
@@ -778,6 +950,74 @@ TEST(EverythingIpcTransportTest, EmptyQueryOrZeroResults)
     const Exchange absent = Query(L"notepad", 5, 200, missing);
     EXPECT_FALSE(absent.ok);
     EXPECT_TRUE(absent.paths.empty());
+}
+
+TEST(EverythingSearchTest, KeepsOnlyLatestQueryWhenEarlierRequestIsInFlight)
+{
+    FakePipeSequence pipes(2);
+    ASSERT_TRUE(pipes.Ok());
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x123;
+    {
+        atrium::everything::Options options;
+        options.timeoutMs = 3000;
+        options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+        options.target.sdk3Pipes = {pipes.Name()};
+        atrium::everything::Search search(notify, kReadyMessage, options);
+
+        const std::uint32_t first = search.Query(L"first", 5);
+        ASSERT_TRUE(pipes.WaitForRequest(0));
+        const std::uint32_t second = search.Query(L"second", 5);
+        const std::uint32_t third = search.Query(L"third", 5);
+        pipes.Release(0);
+        ASSERT_TRUE(pipes.WaitForRequest(1));
+        EXPECT_EQ(pipes.Request(1), sdk3::BuildSearchRequest(L"third", 5));
+        pipes.Release(1);
+
+        std::vector<std::uint32_t> seen;
+        ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, third, &seen));
+        ASSERT_EQ(seen.size(), 1u);
+        EXPECT_EQ(seen[0], third);
+        std::vector<atrium::filesearch::Result> results;
+        std::uint64_t total = 0;
+        EXPECT_FALSE(search.Take(first, results, &total));
+        EXPECT_FALSE(search.Take(second, results, &total));
+        EXPECT_TRUE(search.Take(third, results, &total));
+        EXPECT_EQ(total, 0u);
+    }
+    DestroyWindow(notify);
+}
+
+TEST(EverythingSearchTest, DiscardsUnconsumedResultWhenNewQueryStarts)
+{
+    FakePipeSequence pipes(2);
+    ASSERT_TRUE(pipes.Ok());
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x124;
+    {
+        atrium::everything::Options options;
+        options.timeoutMs = 3000;
+        options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+        options.target.sdk3Pipes = {pipes.Name()};
+        atrium::everything::Search search(notify, kReadyMessage, options);
+
+        const std::uint32_t first = search.Query(L"first", 5);
+        ASSERT_TRUE(pipes.WaitForRequest(0));
+        pipes.Release(0);
+        ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, first));
+
+        const std::uint32_t second = search.Query(L"second", 5);
+        std::vector<atrium::filesearch::Result> results;
+        EXPECT_FALSE(search.Take(first, results));
+        ASSERT_TRUE(pipes.WaitForRequest(1));
+        EXPECT_EQ(pipes.Request(1), sdk3::BuildSearchRequest(L"second", 5));
+        pipes.Release(1);
+        ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, second));
+        EXPECT_TRUE(search.Take(second, results));
+    }
+    DestroyWindow(notify);
 }
 
 TEST(EverythingSearchLiveTest, PublicSearchCompletesWhenEverythingIsRunning)
