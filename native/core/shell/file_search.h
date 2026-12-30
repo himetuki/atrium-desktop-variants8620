@@ -36,7 +36,9 @@ struct Options {
     bool requireSystemServer = true;    // false only for isolated non-SYSTEM loopback tests
     bool disableService = false;        // never touch AtriumIndexer; serve from in-process results allowed below
     bool fallbackUserFolders = true;    // allow the in-process user-folder search; false disables its scan and results only
+    bool waitForCompleteFallback = false; // hold the first fallback answer until every initial root has been walked
     std::vector<std::wstring> fallbackRootsOverride; // empty => standard UserFolders discovery
+    HANDLE fallbackBuildGate = nullptr;             // optional manual event that holds the fallback scan (tests)
 };
 
 class FileSearch {

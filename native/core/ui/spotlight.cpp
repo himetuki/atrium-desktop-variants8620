@@ -145,6 +145,7 @@ void Spotlight::EnsureFileSearch()
     filesearch::Options options;
     options.disableService = !searchOptions_.indexer;
     options.fallbackUserFolders = !searchOptions_.everything || searchOptions_.fallbackUserFolders;
+    options.waitForCompleteFallback = searchOptions_.everything;
     fileSearch_ = std::make_unique<filesearch::FileSearch>(surface_.Hwnd(), kFilesMsg, options);
     fileSearch_->Start();
 }

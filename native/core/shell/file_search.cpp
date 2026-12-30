@@ -251,6 +251,7 @@ struct FileSearch::Impl {
     std::mutex fallbackLifecycleMutex;
     std::atomic<bool> fallbackActive{false};
     std::atomic<bool> fallbackIndexing{false};
+    std::atomic<bool> fallbackComplete{false};
     std::wstring userProfileDir;
 
     // Status snapshot (guarded by statusMutex).
@@ -508,12 +509,6 @@ struct FileSearch::Impl {
         return total;
     }
 
-    bool HasReadyFallbackRoot() const
-    {
-        std::shared_lock listLock(fallbackListMutex);
-        return std::ranges::any_of(fallbackRoots, [](const auto& root) { return root && root->ready.load(std::memory_order_acquire); });
-    }
-
     void NotifyQueryWaiters()
     {
         {
@@ -522,15 +517,20 @@ struct FileSearch::Impl {
         queryCv.notify_all();
     }
 
-    bool WaitForFallbackRoot(const PendingQuery& req)
+    enum class FallbackWait { Ready, Superseded, Stopped, Cancelled };
+
+    FallbackWait WaitForFallbackRoot(const PendingQuery& req)
     {
         StartFallback();
         std::unique_lock lock(queryMutex);
         queryCv.wait(lock, [this, &req] {
-            return queryStop || latestRequestId.load(std::memory_order_acquire) != req.id || !fallbackIndexing.load(std::memory_order_acquire) ||
-                   HasReadyFallbackRoot();
+            return queryStop || latestRequestId.load(std::memory_order_acquire) != req.id || !fallbackIndexing.load(std::memory_order_acquire);
         });
-        return !queryStop && latestRequestId.load(std::memory_order_acquire) == req.id;
+        if (queryStop)
+            return FallbackWait::Stopped;
+        if (latestRequestId.load(std::memory_order_acquire) != req.id)
+            return FallbackWait::Superseded;
+        return fallbackComplete.load(std::memory_order_acquire) ? FallbackWait::Ready : FallbackWait::Cancelled;
     }
 
     void UpdateFallbackStatus()
@@ -554,10 +554,12 @@ struct FileSearch::Impl {
         fallbackStopEvent.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!fallbackStopEvent.Valid()) {
             fallbackActive.store(false, std::memory_order_release);
+            fallbackComplete.store(false, std::memory_order_release);
             NotifyQueryWaiters();
             return;
         }
 
+        fallbackComplete.store(false, std::memory_order_release);
         fallbackIndexing.store(true, std::memory_order_release);
         UpdateFallbackStatus();
         fallbackBuilderThread = std::thread([this] { BuildAndWatchFallback(); });
@@ -582,6 +584,7 @@ struct FileSearch::Impl {
             if (root && root->watcher.joinable())
                 root->watcher.join();
         }
+        fallbackComplete.store(false, std::memory_order_release);
         fallbackIndexing.store(false, std::memory_order_release);
         NotifyQueryWaiters();
         fallbackStopEvent.Reset();
@@ -592,6 +595,8 @@ struct FileSearch::Impl {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         const std::vector<std::wstring> roots = options.fallbackRootsOverride.empty() ? DiscoverFallbackRoots() : options.fallbackRootsOverride;
         HANDLE stopEv = fallbackStopEvent.handle;
+        if (options.fallbackBuildGate)
+            WaitForSingleObject(options.fallbackBuildGate, 5000);
 
         for (const std::wstring& rootPath : roots) {
             if (WaitForSingleObject(stopEv, 0) != WAIT_TIMEOUT)
@@ -626,10 +631,14 @@ struct FileSearch::Impl {
                     UpdateFallbackStatus();
                 });
             });
-            NotifyQueryWaiters(); // the query worker may be waiting for the first ready root
+            NotifyQueryWaiters(); // let a waiting query observe progress or cancellation promptly
             UpdateFallbackStatus();
         }
 
+        // Only a build that reached the end of its roots is a complete empty or populated index.
+        // A build stopped by service takeover must wake waiters as cancelled, not as ready.
+        const bool completed = WaitForSingleObject(stopEv, 0) == WAIT_TIMEOUT;
+        fallbackComplete.store(completed, std::memory_order_release);
         fallbackIndexing.store(false, std::memory_order_release);
         NotifyQueryWaiters();
         UpdateFallbackStatus();
@@ -797,12 +806,31 @@ struct FileSearch::Impl {
             std::vector<Result> results;
             uint64_t totalMatches = 0;
             if (!req.text.empty() && !IsWslQuery(req.text)) {
-                const bool served = !options.disableService && QueryService(req, results, totalMatches);
-                if (!served && options.fallbackUserFolders) {
-                    if (!WaitForFallbackRoot(req))
-                        continue;
+                bool abandoned = false;
+                for (;;) {
+                    if (queryStop || req.id != latestRequestId.load(std::memory_order_acquire)) {
+                        abandoned = true;
+                        break;
+                    }
+                    const bool served = !options.disableService && QueryService(req, results, totalMatches);
+                    if (served || !options.fallbackUserFolders)
+                        break;
+                    if (!options.waitForCompleteFallback) {
+                        QueryFallback(req, results, totalMatches);
+                        break;
+                    }
+                    const FallbackWait wait = WaitForFallbackRoot(req);
+                    if (wait == FallbackWait::Superseded || wait == FallbackWait::Stopped) {
+                        abandoned = true;
+                        break;
+                    }
+                    if (wait == FallbackWait::Cancelled)
+                        continue; // service takeover: try it again rather than publishing an empty fallback
                     QueryFallback(req, results, totalMatches);
+                    break;
                 }
+                if (abandoned)
+                    continue;
             }
 
             if (req.homes && req.id == latestRequestId.load(std::memory_order_acquire))
