@@ -514,6 +514,14 @@ struct FileSearch::Impl {
         return std::ranges::any_of(fallbackRoots, [](const auto& root) { return root && root->ready.load(std::memory_order_acquire); });
     }
 
+    void NotifyQueryWaiters()
+    {
+        {
+            std::lock_guard lock(queryMutex);
+        }
+        queryCv.notify_all();
+    }
+
     bool WaitForFallbackRoot(const PendingQuery& req)
     {
         StartFallback();
@@ -546,7 +554,7 @@ struct FileSearch::Impl {
         fallbackStopEvent.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!fallbackStopEvent.Valid()) {
             fallbackActive.store(false, std::memory_order_release);
-            queryCv.notify_all();
+            NotifyQueryWaiters();
             return;
         }
 
@@ -575,7 +583,7 @@ struct FileSearch::Impl {
                 root->watcher.join();
         }
         fallbackIndexing.store(false, std::memory_order_release);
-        queryCv.notify_all();
+        NotifyQueryWaiters();
         fallbackStopEvent.Reset();
     }
 
@@ -618,12 +626,12 @@ struct FileSearch::Impl {
                     UpdateFallbackStatus();
                 });
             });
-            queryCv.notify_all(); // the query worker may be waiting for the first ready root
+            NotifyQueryWaiters(); // the query worker may be waiting for the first ready root
             UpdateFallbackStatus();
         }
 
         fallbackIndexing.store(false, std::memory_order_release);
-        queryCv.notify_all();
+        NotifyQueryWaiters();
         UpdateFallbackStatus();
     }
 
