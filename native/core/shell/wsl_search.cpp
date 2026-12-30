@@ -100,9 +100,8 @@ void wsl::AddResults(const Snapshot& homes, std::wstring_view text, size_t limit
 void wsl::MergeResults(std::vector<Result>& local, std::vector<Result> linuxItems, std::wstring_view text, size_t limit, bool newest)
 {
     std::erase_if(linuxItems, [&](const Result& item) {
-        return std::any_of(local.begin(), local.end(), [&](const Result& existing) {
-            return existing.path.size() == item.path.size() && _wcsicmp(existing.path.c_str(), item.path.c_str()) == 0;
-        });
+        return std::ranges::any_of(
+            local, [&](const Result& existing) { return existing.path.size() == item.path.size() && _wcsicmp(existing.path.c_str(), item.path.c_str()) == 0; });
     });
     Merge(local, linuxItems, index::FoldString(SearchText(text)), limit, newest);
     if (local.size() > limit)

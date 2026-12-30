@@ -798,6 +798,44 @@ struct FileSearch::Impl {
         return status.source == Source::Service;
     }
 
+    // Resolves one Windows query through Everything's fallback backends. Returns false when a newer
+    // request or shutdown made the answer obsolete; an exhausted bounded retry is a complete empty result.
+    bool ResolveQuery(const PendingQuery& req, std::vector<Result>& results, uint64_t& totalMatches)
+    {
+        if (req.text.empty() || IsWslQuery(req.text))
+            return true;
+        bool serviceRetryUsed = false;
+        for (;;) {
+            if (queryStop || req.id != latestRequestId.load(std::memory_order_acquire))
+                return false;
+            if (!options.disableService && QueryService(req, results, totalMatches))
+                return true;
+            if (!options.fallbackUserFolders)
+                return true;
+            if (!options.waitForCompleteFallback) {
+                QueryFallback(req, results, totalMatches);
+                return true;
+            }
+            if (serviceRetryUsed)
+                return true;
+            uint64_t generation = 0;
+            const FallbackWait wait = WaitForFallbackRoot(req, generation);
+            if (wait == FallbackWait::Superseded || wait == FallbackWait::Stopped)
+                return false;
+            if (wait == FallbackWait::StartFailed)
+                return true;
+            if (wait == FallbackWait::Cancelled) {
+                serviceRetryUsed = true;
+                continue;
+            }
+            if (!QueryFallback(req, results, totalMatches, generation)) {
+                serviceRetryUsed = true;
+                continue;
+            }
+            return true;
+        }
+    }
+
     void RunQueryLoop()
     {
         for (;;) {
@@ -828,44 +866,8 @@ struct FileSearch::Impl {
 
             std::vector<Result> results;
             uint64_t totalMatches = 0;
-            if (!req.text.empty() && !IsWslQuery(req.text)) {
-                bool abandoned = false;
-                bool serviceRetryUsed = false;
-                for (;;) {
-                    if (queryStop || req.id != latestRequestId.load(std::memory_order_acquire)) {
-                        abandoned = true;
-                        break;
-                    }
-                    const bool served = !options.disableService && QueryService(req, results, totalMatches);
-                    if (served || !options.fallbackUserFolders)
-                        break;
-                    if (!options.waitForCompleteFallback) {
-                        QueryFallback(req, results, totalMatches);
-                        break;
-                    }
-                    if (serviceRetryUsed)
-                        break; // a service takeover already retried; finish instead of looping on a failing service
-                    uint64_t generation = 0;
-                    const FallbackWait wait = WaitForFallbackRoot(req, generation);
-                    if (wait == FallbackWait::Superseded || wait == FallbackWait::Stopped) {
-                        abandoned = true;
-                        break;
-                    }
-                    if (wait == FallbackWait::StartFailed)
-                        break;
-                    if (wait == FallbackWait::Cancelled) {
-                        serviceRetryUsed = true;
-                        continue; // service takeover: retry it once rather than publishing an empty fallback
-                    }
-                    if (!QueryFallback(req, results, totalMatches, generation)) {
-                        serviceRetryUsed = true;
-                        continue; // StopFallback invalidated the completed snapshot before we read it
-                    }
-                    break;
-                }
-                if (abandoned)
-                    continue;
-            }
+            if (!ResolveQuery(req, results, totalMatches))
+                continue;
 
             if (req.homes && req.id == latestRequestId.load(std::memory_order_acquire))
                 wsl::AddResults(*req.homes, req.text, std::clamp<size_t>(req.maxResults, 1, index::kMaxQueryResults), req.sortNewestFirst, results,
