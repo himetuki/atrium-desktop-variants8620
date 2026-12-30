@@ -79,15 +79,15 @@
 | `launchpadLayout` | string | `window` / `fullscreen` | `window` | 启动台的样子：屏幕中间的一个窗口；或像 macOS 那样铺满整个屏幕（跟随任务栏时是一层模糊桌面的玻璃，原色时再加黑色蒙版），图标更大 |
 | `launchpadShortcut` | string | `alt+backquote`（Alt+`，Esc 下面那个键）/ `alt+l` / `off` | `alt+backquote` | 开启启动台后，打开（再按一次关闭）启动台的快捷键可独立于任务栏图标使用，在指针所在的显示器上打开；两个都是两键组合，不和 Windows、中文输入法和聚焦搜索（Alt+Space / Ctrl+Space）的快捷键重叠（日文输入法在美式键盘上用 Alt+` 切换全半角，这时可改用 Alt+L）；`off` 仅关闭快捷键 |
 | `launchpadHideLabels` | bool | | false | 隐藏启动台图标下方的应用和文件夹名称（悬停时在浮标中显示） |
-| `spotlight` | bool | | true | 聚焦搜索（仿 macOS Spotlight）：屏幕上方一条玻璃搜索框，输入即可找到应用、Windows 设置与工具，以及文件和文件夹（个人文件夹；装有增强搜索服务 AtriumIndexer 时为所有本地磁盘，该服务不属于设置项） |
+| `spotlight` | bool | | true | 聚焦搜索（仿 macOS Spotlight）：屏幕上方一条玻璃搜索框，输入即可找到应用、Windows 设置与工具，以及文件和文件夹。默认搜索个人文件夹；开启 `spotlightIndexer` 后允许 AtriumIndexer 服务提供全盘结果；开启 `spotlightEverything` 后优先由现有 Everything 提供结果 |
 | `showSpotlight` | bool | | true | 在任务栏显示聚焦搜索。`spotlight` 总开关关闭时，任务栏、菜单栏和快捷键均停用，保留各自偏好。 |
 | `spotlightWsl` | bool | | true | 聚焦搜索查找正在运行的 WSL 发行版的用户主目录，并允许用 `wsl:` 单独查找。与增强搜索无关。关闭后不再读取 WSL，`wsl:` 也不返回结果。文件名索引只保存在当前用户的 Atrium 进程内。 |
 | `spotlightShortcut` | string | `alt+space` / `ctrl+space` / `off` | `alt+space` | 开启聚焦搜索后，快捷键可独立于两个图标使用。`off` 仅关闭快捷键。 |
-| `spotlightEverything` | bool | | false | 与 Everything 联动：通过 Everything SDK 进程间通信使用现有 Everything 1.4/1.5 的数据库，不启动额外的索引服务。与 `spotlightIndexer` 独立；缺少此键的旧设置保持关闭。 |
-| `spotlightIndexer` | bool | | false | 允许使用 Atrium 自带的 `AtriumIndexer` NTFS 索引服务为聚焦搜索提供文件结果。与 `spotlightEverything` 独立；默认关闭。 |
+| `spotlightEverything` | bool | | false | 与 Everything 联动：通过 Everything SDK 进程间通信使用现有 Everything 1.4/1.5 的数据库，不启动额外的索引服务。Windows 文件查询优先使用 Everything；失败时可由已启用的 `spotlightIndexer` 接管，否则按 `spotlightEverythingFallback` 处理。与 `spotlightIndexer` 独立，可同时开启；缺少此键的旧设置保持关闭。 |
+| `spotlightIndexer` | bool | | false | 允许使用 Atrium 自带的 `AtriumIndexer` NTFS 索引服务为聚焦搜索提供文件结果。默认关闭。与 `spotlightEverything` 独立：只开本项时由服务提供全盘结果，服务不可用时按原有逻辑回退到个人文件夹；两项都开时 Everything 不可用或查询失败后由本项接管。 |
 | `spotlightEverythingPath` | string | | `""` | 兼容保留的 Everything 路径；SDK 进程间通信不需要此路径。 |
-| `spotlightEverythingTimeoutMs` | number | 500–30000 ms | 5000 | 每次 Everything 查询的超时时间。 |
-| `spotlightEverythingFallback` | string | `userfolders` / `none` | `userfolders` | Everything 进程未运行时的回退：`userfolders` 搜索个人文件夹，`none` 不返回文件结果。已运行的 Everything 查询超时或失败时，本次请求不显示文件结果。 |
+| `spotlightEverythingTimeoutMs` | number | 500–30000 ms | 5000 | 每次 Everything IPC 查询的超时预算，包含 SDK 3 管道和 SDK 2 回退；文件属性读取等后处理不在该预算内。 |
+| `spotlightEverythingFallback` | string | `userfolders` / `none` | `userfolders` | Everything 启用时的个人文件夹回退。`userfolders`：Everything 进程不可用或查询失败后，若未启用 `spotlightIndexer`（或服务与它的个人文件夹回退都不可用），搜索个人文件夹；`none`：不回退到个人文件夹，此时若也未启用 `spotlightIndexer`，本次请求不返回文件结果。已启用 `spotlightIndexer` 时优先由该服务接管，服务不可用时遵循其自身开关语义。 |
 | `sidebar` | bool | | false | 侧边栏模块总开关 |
 | `sidebarOnLeft` | bool | | false | 放在屏幕左侧；默认右侧。台前调度开启时不得与 `stageOnRight` 所在一侧相同（设置中心阻止这种组合） |
 | `sidebarClipboard` | bool | | true | 剪贴板分区 |

@@ -362,9 +362,11 @@ std::vector<std::uint8_t> BuildLegacyQueryW(const std::wstring& text, size_t max
     return out;
 }
 
-bool ParseList2W(const std::uint8_t* data, size_t size, size_t maxResults, std::vector<std::wstring>& paths)
+bool ParseList2W(const std::uint8_t* data, size_t size, size_t maxResults, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut)
 {
     paths.clear();
+    if (totalMatchesOut)
+        *totalMatchesOut = 0;
     if (!data || size < kList2HeaderSize)
         return false;
     Reader header(data, size);
@@ -413,12 +415,16 @@ bool ParseList2W(const std::uint8_t* data, size_t size, size_t maxResults, std::
             parsed.push_back(std::move(resolved));
     }
     paths = std::move(parsed);
+    if (totalMatchesOut)
+        *totalMatchesOut = totalItems;
     return true;
 }
 
-bool ParseLegacyListW(const std::uint8_t* data, size_t size, size_t maxResults, std::vector<std::wstring>& paths)
+bool ParseLegacyListW(const std::uint8_t* data, size_t size, size_t maxResults, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut)
 {
     paths.clear();
+    if (totalMatchesOut)
+        *totalMatchesOut = 0;
     if (!data || size < kLegacyListHeaderSize)
         return false;
     Reader header(data, size);
@@ -456,6 +462,8 @@ bool ParseLegacyListW(const std::uint8_t* data, size_t size, size_t maxResults, 
             parsed.push_back(std::move(full));
     }
     paths = std::move(parsed);
+    if (totalMatchesOut)
+        *totalMatchesOut = totalItems;
     return true;
 }
 
@@ -500,9 +508,12 @@ struct Property {
 struct SearchMetadata {
     bool is64 = false;
     size_t viewportCount = 0;
+    std::uint64_t totalMatches = 0;
     std::vector<Property> properties;
     bool canResolvePath = false;
 };
+
+bool Expired(ULONGLONG deadline) { return deadline != 0 && GetTickCount64() >= deadline; }
 
 void NotePathProperty(const Property& property, bool& hasFullPath, bool& hasPath, bool& hasName)
 {
@@ -516,26 +527,35 @@ void NotePathProperty(const Property& property, bool& hasFullPath, bool& hasPath
         hasName = true;
 }
 
-bool ReadSearchMetadata(Reader& reader, SearchMetadata& metadata)
+bool ReadSearchMetadata(Reader& reader, SearchMetadata& metadata, ULONGLONG deadline)
 {
+    if (Expired(deadline))
+        return false;
     std::uint32_t validFlags = 0;
     if (!reader.U32(validFlags))
         return false;
     metadata.is64 = (validFlags & kSearchFlag64Bit) != 0;
-    size_t ignored = 0;
-    if (!reader.SizeT(metadata.is64, ignored) || !reader.SizeT(metadata.is64, ignored))
+    size_t folderCount = 0;
+    size_t fileCount = 0;
+    if (!reader.SizeT(metadata.is64, folderCount) || !reader.SizeT(metadata.is64, fileCount))
         return false;
+    const auto folders = static_cast<std::uint64_t>(folderCount);
+    const auto files = static_cast<std::uint64_t>(fileCount);
+    metadata.totalMatches = folders > std::numeric_limits<std::uint64_t>::max() - files ? std::numeric_limits<std::uint64_t>::max() : folders + files;
     if ((validFlags & kSearchFlagTotalSize) != 0) {
         std::uint64_t totalSize = 0;
         if (!reader.U64(totalSize))
             return false;
     }
+    size_t ignored = 0;
     if (!reader.SizeT(metadata.is64, ignored) || !reader.SizeT(metadata.is64, metadata.viewportCount))
         return false;
     size_t sortCount = 0;
     if (!reader.Vlq(sortCount) || sortCount > reader.Remaining() / 8)
         return false;
     for (size_t i = 0; i < sortCount; ++i) {
+        if (Expired(deadline))
+            return false;
         std::uint32_t propertyId = 0;
         std::uint32_t sortFlags = 0;
         if (!reader.U32(propertyId) || !reader.U32(sortFlags))
@@ -549,6 +569,8 @@ bool ReadSearchMetadata(Reader& reader, SearchMetadata& metadata)
     bool hasPath = false;
     bool hasName = false;
     for (size_t i = 0; i < propertyCount; ++i) {
+        if (Expired(deadline))
+            return false;
         Property property;
         if (!reader.U32(property.id) || !reader.U32(property.flags) || !reader.U8(property.type))
             return false;
@@ -634,13 +656,17 @@ bool ReadPropertyValue(Reader& reader, const Property& property, bool is64, Item
     return SkipPropertyValue(reader, property.type, is64);
 }
 
-bool ReadSearchItem(Reader& reader, const SearchMetadata& metadata, std::wstring& resolved)
+bool ReadSearchItem(Reader& reader, const SearchMetadata& metadata, std::wstring& resolved, ULONGLONG deadline)
 {
+    if (Expired(deadline))
+        return false;
     std::uint8_t itemFlags = 0;
     if (!reader.U8(itemFlags))
         return false;
     ItemTexts texts;
     for (const Property& property : metadata.properties) {
+        if (Expired(deadline))
+            return false;
         if (!ReadPropertyValue(reader, property, metadata.is64, texts))
             return false;
     }
@@ -658,24 +684,28 @@ bool ReadSearchItem(Reader& reader, const SearchMetadata& metadata, std::wstring
 
 } // namespace
 
-bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths)
+bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut, ULONGLONG deadline)
 {
     paths.clear();
+    if (totalMatchesOut)
+        *totalMatchesOut = 0;
     if (!data)
         return false;
     Reader reader(data, size);
     SearchMetadata metadata;
-    if (!ReadSearchMetadata(reader, metadata))
+    if (!ReadSearchMetadata(reader, metadata, deadline))
         return false;
     std::vector<std::wstring> parsed;
     for (size_t i = 0; i < metadata.viewportCount; ++i) {
         std::wstring resolved;
-        if (!ReadSearchItem(reader, metadata, resolved))
+        if (!ReadSearchItem(reader, metadata, resolved, deadline))
             return false;
         if (!resolved.empty())
             parsed.push_back(std::move(resolved));
     }
     paths = std::move(parsed);
+    if (totalMatchesOut)
+        *totalMatchesOut = metadata.totalMatches;
     return true;
 }
 
@@ -742,6 +772,8 @@ bool PipeWrite(PipeConnection& pipe, const void* data, size_t size, ULONGLONG de
 {
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     while (size > 0) {
+        if (GetTickCount64() >= deadline)
+            return false;
         const size_t chunk = std::min<size_t>(size, kPipeIoChunk);
         OVERLAPPED overlapped{};
         overlapped.hEvent = pipe.event;
@@ -757,6 +789,8 @@ bool PipeWrite(PipeConnection& pipe, const void* data, size_t size, ULONGLONG de
         }
         bytes += written;
         size -= written;
+        if (GetTickCount64() >= deadline)
+            return false;
     }
     return true;
 }
@@ -765,6 +799,8 @@ bool PipeReadExact(PipeConnection& pipe, void* data, size_t size, ULONGLONG dead
 {
     auto* bytes = static_cast<std::uint8_t*>(data);
     while (size > 0) {
+        if (GetTickCount64() >= deadline)
+            return false;
         const size_t chunk = std::min<size_t>(size, kPipeIoChunk);
         OVERLAPPED overlapped{};
         overlapped.hEvent = pipe.event;
@@ -780,6 +816,8 @@ bool PipeReadExact(PipeConnection& pipe, void* data, size_t size, ULONGLONG dead
         }
         bytes += read;
         size -= read;
+        if (GetTickCount64() >= deadline)
+            return false;
     }
     return true;
 }
@@ -833,6 +871,8 @@ bool ReadPipeResponse(PipeConnection& pipe, ULONGLONG deadline, Bytes& payload)
 {
     payload.clear();
     for (;;) {
+        if (GetTickCount64() >= deadline)
+            return false;
         std::uint8_t header[8]{};
         if (!PipeReadExact(pipe, header, sizeof(header), deadline))
             return false;
@@ -841,6 +881,8 @@ bool ReadPipeResponse(PipeConnection& pipe, ULONGLONG deadline, Bytes& payload)
         if (size > kMaxResponseBytes || payload.size() > kMaxResponseBytes - size)
             return false;
         if (code == sdk3::kResponseOk || code == sdk3::kResponseOkMoreData) {
+            if (code == sdk3::kResponseOkMoreData && size == 0)
+                return false; // a continuation frame must make progress
             const size_t offset = payload.size();
             payload.resize(offset + size);
             if (size != 0 && !PipeReadExact(pipe, payload.data() + offset, size, deadline))
@@ -861,9 +903,11 @@ bool ReadPipeResponse(PipeConnection& pipe, ULONGLONG deadline, Bytes& payload)
     }
 }
 
-bool QuerySdk3(const std::wstring& text, size_t maxResults, ULONGLONG deadline, const Target& target, std::vector<std::wstring>& paths)
+bool QuerySdk3(const std::wstring& text, size_t maxResults, ULONGLONG deadline, const Target& target, std::vector<std::wstring>& paths,
+               std::uint64_t& totalMatches)
 {
     paths.clear();
+    totalMatches = 0;
     const std::vector<std::wstring> pipes = target.sdk3Pipes.empty() ? DefaultNamedPipes() : target.sdk3Pipes;
     PipeConnection pipe;
     if (!OpenAnyPipe(pipes, deadline, pipe))
@@ -877,7 +921,7 @@ bool QuerySdk3(const std::wstring& text, size_t maxResults, ULONGLONG deadline, 
     if (!ReadPipeResponse(pipe, deadline, response))
         return false;
     std::vector<std::wstring> parsed;
-    if (!sdk3::ParseSearchResponse(response.data(), response.size(), parsed))
+    if (!sdk3::ParseSearchResponse(response.data(), response.size(), parsed, &totalMatches, deadline))
         return false;
     paths = std::move(parsed);
     return true;
@@ -983,9 +1027,11 @@ bool SendWindowQuery(HWND everything, HWND reply, ReplyState& state, DWORD copyD
     return true;
 }
 
-bool QuerySdk2(const std::wstring& text, size_t maxResults, ULONGLONG deadline, const Target& target, std::vector<std::wstring>& paths)
+bool QuerySdk2(const std::wstring& text, size_t maxResults, ULONGLONG deadline, const Target& target, std::vector<std::wstring>& paths,
+               std::uint64_t& totalMatches)
 {
     paths.clear();
+    totalMatches = 0;
     if (target.sdk2WindowClass.empty() || !EnsureReplyClass())
         return false;
     const HWND everything = FindWindowW(target.sdk2WindowClass.c_str(), nullptr);
@@ -1001,14 +1047,15 @@ bool QuerySdk2(const std::wstring& text, size_t maxResults, ULONGLONG deadline, 
     // Everything 1.4.1+ and 1.5: structured Query2 with full paths and an explicit sort.
     state.message = sdk2::kReplyMessage;
     if (SendWindowQuery(everything, reply, state, sdk2::kCopyDataQuery2W, sdk2::BuildQuery2W(text, maxResults, replyWindow, state.message), deadline) &&
-        sdk2::ParseList2W(state.bytes.data(), state.bytes.size(), maxResults, paths))
+        sdk2::ParseList2W(state.bytes.data(), state.bytes.size(), maxResults, paths, &totalMatches))
         return true;
     // Everything 1.4.0: legacy Query format. A fresh reply id ignores any late Query2 answer.
     paths.clear();
+    totalMatches = 0;
     state.message = 1;
     if (GetTickCount64() < deadline &&
         SendWindowQuery(everything, reply, state, sdk2::kCopyDataQueryW, sdk2::BuildLegacyQueryW(text, maxResults, replyWindow, state.message), deadline) &&
-        sdk2::ParseLegacyListW(state.bytes.data(), state.bytes.size(), maxResults, paths))
+        sdk2::ParseLegacyListW(state.bytes.data(), state.bytes.size(), maxResults, paths, &totalMatches))
         return true;
     paths.clear();
     return false;
@@ -1048,18 +1095,22 @@ Exchange Query(const std::wstring& text, size_t maxResults, DWORD timeoutMs, con
     const ULONGLONG deadline = started + totalMs;
     // A connected but wedged SDK 3 server must not consume the whole budget:
     // keep the last third for the SDK 2 transport that Everything 1.4/1.5 also answer.
-    const ULONGLONG sdk3Deadline = started + std::max<DWORD>(1, totalMs - totalMs / 3);
+    const DWORD sdk2Reserve = std::max<DWORD>(1, totalMs / 3 + (totalMs % 3 != 0 ? 1 : 0));
+    const ULONGLONG sdk3Deadline = started + (sdk2Reserve < totalMs ? totalMs - sdk2Reserve : totalMs);
     std::vector<std::wstring> paths;
-    if (QuerySdk3(text, maxResults, sdk3Deadline, target, paths)) {
+    std::uint64_t totalMatches = 0;
+    if (QuerySdk3(text, maxResults, sdk3Deadline, target, paths, totalMatches)) {
         exchange.ok = true;
         exchange.namedPipe = true;
         exchange.paths = std::move(paths);
+        exchange.totalMatches = totalMatches;
         return exchange;
     }
-    if (GetTickCount64() < deadline && QuerySdk2(text, maxResults, deadline, target, paths)) {
+    if (GetTickCount64() < deadline && QuerySdk2(text, maxResults, deadline, target, paths, totalMatches)) {
         exchange.ok = true;
         exchange.namedPipe = false;
         exchange.paths = std::move(paths);
+        exchange.totalMatches = totalMatches;
     }
     return exchange;
 }

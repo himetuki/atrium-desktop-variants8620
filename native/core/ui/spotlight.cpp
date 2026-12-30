@@ -110,6 +110,8 @@ Spotlight::Spotlight(HINSTANCE instance, AppCatalog& catalog)
 
 void Spotlight::SetSearchOptions(const SearchOptions& options)
 {
+    if (searchOptions_ == options)
+        return;
     searchOptions_ = options;
     if (Visible())
         Close();
@@ -124,7 +126,8 @@ void Spotlight::EnsureFileSearch()
     if (fileSearch_)
         return;
     filesearch::Options options;
-    options.disableService = !searchOptions_.indexer || searchOptions_.everything;
+    options.disableService = !searchOptions_.indexer;
+    options.fallbackUserFolders = !searchOptions_.everything || searchOptions_.fallbackUserFolders;
     fileSearch_ = std::make_unique<filesearch::FileSearch>(surface_.Hwnd(), kFilesMsg, options);
     fileSearch_->Start();
 }
@@ -207,7 +210,7 @@ void Spotlight::Open(RECT work, HWND previous)
         mouseWatcherToken_ = KeyboardHook::Instance().AddMouseDownWatcher(surface_.Hwnd(), kOutsideClickMsg);
     lastPaint_ = ClockMs();
     catalog_.Refresh();
-    if (!searchOptions_.everything || searchOptions_.fallbackUserFolders)
+    if (!searchOptions_.everything || searchOptions_.fallbackUserFolders || searchOptions_.indexer)
         EnsureFileSearch();
     if (searchOptions_.everything && !everythingSearch_) {
         everything::Options options;
@@ -369,11 +372,9 @@ void Spotlight::AskFiles()
         fileQueryEverything_ = true;
         return;
     }
-    // With no user-folder fallback, Everything owns ordinary Windows file queries.
-    // The file-search backend is still created on demand for WSL, which Everything cannot query.
-    if (searchOptions_.everything && !searchOptions_.fallbackUserFolders && !wsl)
-        return;
-    if (wsl)
+    // WSL is never handled by Everything. The AtriumIndexer option may also need
+    // the file-search backend after an Everything failure.
+    if (wsl || searchOptions_.indexer)
         EnsureFileSearch();
     if (!fileSearch_)
         return;
@@ -389,10 +390,22 @@ void Spotlight::OnFiles(uint32_t id)
     uint64_t totalMatches = 0;
     if (id != fileQuery_)
         return;
-    const bool took = fileQueryEverything_ ? (everythingSearch_ && everythingSearch_->Take(id, found, &totalMatches)) :
-                                             (fileSearch_ && fileSearch_->Take(id, found, &totalMatches));
-    if (!took)
+    if (fileQueryEverything_) {
+        bool ok = false;
+        if (!everythingSearch_ || !everythingSearch_->Take(id, found, &totalMatches, &ok))
+            return;
+        if (!ok && fileSearch_ && (searchOptions_.indexer || searchOptions_.fallbackUserFolders)) {
+            // Everything answered poorly or timed out: an enabled AtriumIndexer or the
+            // user-folder fallback gets this request. A working Everything is never shadowed.
+            const Source source = results_.EffectiveSource();
+            const bool askWsl = source == Source::Windows ? false : includeWsl_;
+            fileQuery_ = fileSearch_->Query(results_.Query(), kFilesMax, false, askWsl);
+            fileQueryEverything_ = false;
+            return;
+        }
+    } else if (!fileSearch_ || !fileSearch_->Take(id, found, &totalMatches)) {
         return;
+    }
     // In the index's order: the names as typed first, the places people keep things before the rest.
     results_.SetFiles(std::move(found), totalMatches, FriendlyFolder, SearchContext(results_.Query(), results_.GetScope(), results_.GetSource()));
     ResultsChanged(true);

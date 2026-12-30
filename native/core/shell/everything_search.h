@@ -31,7 +31,7 @@ public:
 
     bool Available() const;
     uint32_t Query(const std::wstring& text, size_t maxResults);
-    bool Take(uint32_t requestId, std::vector<filesearch::Result>& out, uint64_t* totalMatchesOut = nullptr);
+    bool Take(uint32_t requestId, std::vector<filesearch::Result>& out, uint64_t* totalMatchesOut = nullptr, bool* okOut = nullptr);
 
 private:
     struct Impl;

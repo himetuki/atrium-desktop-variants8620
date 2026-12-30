@@ -74,6 +74,7 @@ public:
         std::wstring everythingPath;
         DWORD everythingTimeoutMs = 5000;
         bool fallbackUserFolders = true;
+        bool operator==(const SearchOptions&) const = default;
     };
     void SetSearchOptions(const SearchOptions& options);
     void SetIncludeWsl(bool on);

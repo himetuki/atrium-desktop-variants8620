@@ -34,7 +34,8 @@ struct Options {
     std::wstring pipeName;              // empty => default \\.\pipe\AtriumIndexer
     std::wstring bundledIndexerExePath; // empty => AtriumIndexer.exe next to current executable
     bool requireSystemServer = true;    // false only for isolated non-SYSTEM loopback tests
-    bool disableService = false;        // use the user-folder fallback only; never touch AtriumIndexer
+    bool disableService = false;        // never touch AtriumIndexer; serve from in-process results allowed below
+    bool fallbackUserFolders = true;    // search user folders in-process when no service is used; false leaves WSL only
     std::vector<std::wstring> fallbackRootsOverride; // empty => standard UserFolders discovery
 };
 

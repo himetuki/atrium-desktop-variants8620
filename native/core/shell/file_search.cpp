@@ -633,11 +633,20 @@ struct FileSearch::Impl {
             status.serviceRunning = false;
             status.serviceBuild = 0;
             status.serviceOutdated = false;
-            if (status.source == Source::Service)
+            if (!options.fallbackUserFolders) {
+                status.indexing = false;
+                status.files = 0;
+                status.source = Source::None;
+            } else if (status.source == Source::Service) {
                 status.source = Source::UserFolders;
+            }
         }
-        StartFallback();
-        UpdateFallbackStatus();
+        if (options.fallbackUserFolders) {
+            StartFallback();
+            UpdateFallbackStatus();
+        }
+        // WSL snapshots are independent of the Windows file backend and of AtriumIndexer.
+        RefreshWsl();
         HANDLE handles[2] = {stopEvent.handle, monitorWakeEvent.handle};
         const DWORD handleCount = monitorWakeEvent.Valid() ? 2u : 1u;
         const DWORD waited = WaitForMultipleObjects(handleCount, handles, FALSE, kMonitorBackoffMs.back());
@@ -685,11 +694,20 @@ struct FileSearch::Impl {
                     status.serviceRunning = false;
                     status.serviceBuild = 0;
                     status.serviceOutdated = false;
-                    if (status.source == Source::Service)
+                    if (!options.fallbackUserFolders) {
+                        status.indexing = false;
+                        status.files = 0;
+                        status.source = Source::None;
+                    } else if (status.source == Source::Service) {
                         status.source = Source::UserFolders;
+                    }
                 }
-                StartFallback();
-                UpdateFallbackStatus();
+                if (options.fallbackUserFolders) {
+                    StartFallback();
+                    UpdateFallbackStatus();
+                } else {
+                    StopFallback();
+                }
             }
 
             RefreshWsl();
@@ -747,7 +765,7 @@ struct FileSearch::Impl {
             std::vector<Result> results;
             uint64_t totalMatches = 0;
             if (!req.text.empty() && !IsWslQuery(req.text)) {
-                if (!UseService() || !QueryService(req, results, totalMatches))
+                if (options.fallbackUserFolders && (!UseService() || !QueryService(req, results, totalMatches)))
                     QueryFallback(req, results, totalMatches);
             }
 

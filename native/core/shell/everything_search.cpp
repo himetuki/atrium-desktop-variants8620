@@ -18,6 +18,11 @@ struct Search::Impl {
         std::wstring text;
         size_t maxResults = 0;
     };
+    struct Outcome {
+        std::vector<filesearch::Result> results;
+        uint64_t totalMatches = 0;
+        bool ok = false;
+    };
 
     HWND notify = nullptr;
     UINT message = 0;
@@ -26,7 +31,7 @@ struct Search::Impl {
     std::mutex mutex;
     std::condition_variable wake;
     std::deque<Request> pending;
-    std::map<uint32_t, std::vector<filesearch::Result>> ready;
+    std::map<uint32_t, Outcome> ready;
     bool stop = false;
     uint32_t nextId = 1;
     uint32_t latestId = 0;
@@ -53,17 +58,19 @@ struct Search::Impl {
             worker.join();
     }
 
-    std::vector<filesearch::Result> QueryEverything(const std::wstring& text, size_t maxResults) const
+    Outcome QueryEverything(const std::wstring& text, size_t maxResults) const
     {
-        std::vector<filesearch::Result> results;
+        Outcome outcome;
         if (text.empty() || maxResults == 0)
-            return results;
+            return outcome;
         const ipc::Exchange exchange = ipc::Query(text, maxResults, options.timeoutMs, options.target);
+        outcome.ok = exchange.ok;
         if (!exchange.ok)
-            return results;
-        results.reserve(std::min(exchange.paths.size(), maxResults));
+            return outcome;
+        outcome.totalMatches = exchange.totalMatches;
+        outcome.results.reserve(std::min(exchange.paths.size(), maxResults));
         for (const std::wstring& path : exchange.paths) {
-            if (results.size() >= maxResults)
+            if (outcome.results.size() >= maxResults)
                 break;
             if (path.empty())
                 continue;
@@ -75,9 +82,10 @@ struct Search::Impl {
                 result.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
                 result.modified = data.ftLastWriteTime;
             }
-            results.push_back(std::move(result));
+            outcome.results.push_back(std::move(result));
         }
-        return results;
+        outcome.totalMatches = std::max(outcome.totalMatches, static_cast<uint64_t>(outcome.results.size()));
+        return outcome;
     }
 
     void Run()
@@ -92,7 +100,7 @@ struct Search::Impl {
                 request = std::move(pending.front());
                 pending.pop_front();
             }
-            std::vector<filesearch::Result> results = QueryEverything(request.text, request.maxResults);
+            Outcome outcome = QueryEverything(request.text, request.maxResults);
             bool publish = false;
             {
                 std::lock_guard lock(mutex);
@@ -100,7 +108,7 @@ struct Search::Impl {
                     return;
                 if (request.id == latestId) {
                     ready.clear();
-                    ready.emplace(request.id, std::move(results));
+                    ready.emplace(request.id, std::move(outcome));
                     publish = true;
                 }
             }
@@ -128,16 +136,18 @@ uint32_t Search::Query(const std::wstring& text, size_t maxResults)
     return id;
 }
 
-bool Search::Take(uint32_t requestId, std::vector<filesearch::Result>& out, uint64_t* totalMatchesOut)
+bool Search::Take(uint32_t requestId, std::vector<filesearch::Result>& out, uint64_t* totalMatchesOut, bool* okOut)
 {
     std::lock_guard lock(impl_->mutex);
     const auto it = impl_->ready.find(requestId);
     if (it == impl_->ready.end())
         return false;
-    out = std::move(it->second);
-    impl_->ready.erase(it);
+    out = std::move(it->second.results);
     if (totalMatchesOut)
-        *totalMatchesOut = out.size();
+        *totalMatchesOut = it->second.totalMatches;
+    if (okOut)
+        *okOut = it->second.ok;
+    impl_->ready.erase(it);
     return true;
 }
 

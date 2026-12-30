@@ -22,6 +22,7 @@ struct Exchange {
     bool ok = false;
     bool namedPipe = false; // true: SDK 3 named pipe (Everything 1.5); false: SDK 2 window messages
     std::vector<std::wstring> paths;
+    std::uint64_t totalMatches = 0; // all matches, including those beyond the returned viewport
 };
 
 // One search: Everything 1.5's SDK 3 named pipe first, then the SDK 2 window-message IPC that
@@ -46,8 +47,8 @@ inline constexpr DWORD kReplyMessage = 0;                     // EVERYTHING_IPC_
 
 std::vector<std::uint8_t> BuildQuery2W(const std::wstring& text, size_t maxResults, DWORD replyWindow, DWORD replyMessage = kReplyMessage);
 std::vector<std::uint8_t> BuildLegacyQueryW(const std::wstring& text, size_t maxResults, DWORD replyWindow, DWORD replyMessage = kReplyMessage);
-bool ParseList2W(const std::uint8_t* data, size_t size, size_t maxResults, std::vector<std::wstring>& paths);
-bool ParseLegacyListW(const std::uint8_t* data, size_t size, size_t maxResults, std::vector<std::wstring>& paths);
+bool ParseList2W(const std::uint8_t* data, size_t size, size_t maxResults, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut = nullptr);
+bool ParseLegacyListW(const std::uint8_t* data, size_t size, size_t maxResults, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut = nullptr);
 
 } // namespace sdk2
 
@@ -66,7 +67,8 @@ inline constexpr DWORD kPropertyIdFullPath = 240;
 // flags, VLQ-length UTF-8 search text, size_t viewport offset/count, and one request for
 // FULL_PATH with the SDK's default name-ascending sort. Returns empty on encoding failure.
 std::vector<std::uint8_t> BuildSearchRequest(const std::wstring& text, size_t maxResults);
-bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths);
+bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut = nullptr,
+                         ULONGLONG deadline = 0);
 
 } // namespace sdk3
 

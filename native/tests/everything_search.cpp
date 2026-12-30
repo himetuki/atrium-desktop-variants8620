@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <thread>
 #include <utility>
@@ -255,13 +256,15 @@ Bytes MakeLegacyList(const std::vector<std::pair<std::wstring, std::wstring>>& i
     return out;
 }
 
-Bytes MakeSdk3SearchResponse(const std::vector<std::wstring>& paths)
+Bytes MakeSdk3SearchResponse(const std::vector<std::wstring>& paths, size_t totalFolders = 0, size_t totalFiles = std::numeric_limits<size_t>::max())
 {
+    if (totalFiles == std::numeric_limits<size_t>::max())
+        totalFiles = paths.size();
     Bytes out;
     const DWORD flags = sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0;
     AppendU32(out, flags);
-    AppendSizeT(out, 0);                       // folder count
-    AppendSizeT(out, paths.size());            // file count
+    AppendSizeT(out, totalFolders);             // folder count
+    AppendSizeT(out, totalFiles);               // file count
     AppendSizeT(out, 0);                       // viewport offset
     AppendSizeT(out, paths.size());            // viewport count
     AppendVlq(out, 0);                         // sort count
@@ -338,14 +341,17 @@ TEST(EverythingIpcSdk2Test, ParsesQuery2FullPathsNamePathAndTruncation)
     const std::wstring second = L"D:\\docs";
     const Bytes full = MakeList2FullPath({first, second});
     std::vector<std::wstring> paths;
-    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 10, paths));
+    std::uint64_t total = 0;
+    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 10, paths, &total));
+    EXPECT_EQ(total, 2u);
     ASSERT_EQ(paths.size(), 2u);
     EXPECT_EQ(paths[0], first);
     EXPECT_EQ(paths[1], second);
 
-    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 1, paths));
+    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 1, paths, &total));
     ASSERT_EQ(paths.size(), 1u);
     EXPECT_EQ(paths[0], first);
+    EXPECT_EQ(total, 2u); // the page is smaller, the total still counts every match
 
     EXPECT_FALSE(sdk2::ParseList2W(full.data(), full.size() - 2, 10, paths));
     EXPECT_TRUE(paths.empty());
@@ -366,15 +372,19 @@ TEST(EverythingIpcSdk2Test, ParsesLegacyListWithPathAndName)
 {
     const Bytes data = MakeLegacyList({{L"C:\\Users", L"docs"}, {L"ftp://host", L"file.txt"}});
     std::vector<std::wstring> paths;
-    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 10, paths));
+    std::uint64_t total = 0;
+    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 10, paths, &total));
+    EXPECT_EQ(total, 2u);
     ASSERT_EQ(paths.size(), 2u);
     EXPECT_EQ(paths[0], L"C:\\Users\\docs");
     EXPECT_EQ(paths[1], L"ftp://host/file.txt");
 
-    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 1, paths));
+    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 1, paths, &total));
     ASSERT_EQ(paths.size(), 1u);
     EXPECT_EQ(paths[0], L"C:\\Users\\docs");
-    EXPECT_FALSE(sdk2::ParseLegacyListW(data.data(), data.size() - 1, 10, paths));
+    EXPECT_EQ(total, 2u);
+    EXPECT_FALSE(sdk2::ParseLegacyListW(data.data(), data.size() - 1, 10, paths, &total));
+    EXPECT_EQ(total, 0u);
 }
 
 TEST(EverythingIpcSdk3Test, BuildsSearchRequestPayload)
@@ -439,10 +449,17 @@ TEST(EverythingIpcSdk3Test, ParsesSearchResponseFullPathNamePathAndErrors)
     const std::wstring unicodePath = L"D:\\\u7528\u6237\\\u9884\u7b97.xlsx";
     const Bytes payload = MakeSdk3SearchResponse({longPath, unicodePath});
     std::vector<std::wstring> paths;
-    ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), paths));
+    std::uint64_t total = 0;
+    ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), paths, &total));
+    EXPECT_EQ(total, 2u);
     ASSERT_EQ(paths.size(), 2u);
     EXPECT_EQ(paths[0], longPath);
     EXPECT_EQ(paths[1], unicodePath);
+
+    const Bytes paged = MakeSdk3SearchResponse({longPath}, 3, 297);
+    ASSERT_TRUE(sdk3::ParseSearchResponse(paged.data(), paged.size(), paths, &total));
+    ASSERT_EQ(paths.size(), 1u);
+    EXPECT_EQ(total, 300u);
 
     const Bytes named = MakeSdk3NamePathResponse({{L"report.txt", L"C:\\Work"}, {L"dir", L"D:\\Data"}});
     ASSERT_TRUE(sdk3::ParseSearchResponse(named.data(), named.size(), paths));
@@ -566,6 +583,69 @@ bool TestWriteFrame(HANDLE pipe, HANDLE event, DWORD code, const std::uint8_t* d
     return TestWriteAll(pipe, event, frame.data(), frame.size());
 }
 
+struct FloodOutcome {
+    bool finished = false;
+    ULONGLONG elapsedMs = 0;
+    Exchange exchange;
+};
+
+// Serves one SDK 3 request and then keeps sending `frame` until the client leaves or the test stops it.
+FloodOutcome QueryAgainstFloodingPipe(const Bytes& frame, DWORD timeoutMs)
+{
+    const std::wstring pipeName = L"\\\\.\\pipe\\AtriumEverythingFlood-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    HANDLE serverPipe = CreateNamedPipeW(pipeName.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 65536,
+                                         65536, 0, nullptr);
+    if (serverPipe == INVALID_HANDLE_VALUE)
+        return {};
+    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stop) {
+        CloseHandle(serverPipe);
+        return {};
+    }
+    HANDLE finishedEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!finishedEvent) {
+        CloseHandle(stop);
+        CloseHandle(serverPipe);
+        return {};
+    }
+    std::thread server([&] {
+        HANDLE io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (io && TestConnectNamedPipe(serverPipe, io)) {
+            std::uint8_t header[8]{};
+            if (TestReadExact(serverPipe, io, header, sizeof(header))) {
+                const DWORD size = GetU32(header + 4);
+                Bytes request(size);
+                if (size <= (1u << 20) && TestReadExact(serverPipe, io, request.data(), request.size())) {
+                    while (WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) {
+                        if (!TestWriteAll(serverPipe, io, frame.data(), frame.size()))
+                            break;
+                    }
+                }
+            }
+        }
+        if (io)
+            CloseHandle(io);
+        CloseHandle(serverPipe);
+    });
+    Target target;
+    target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+    target.sdk3Pipes = {pipeName};
+    Exchange exchange;
+    const ULONGLONG started = GetTickCount64();
+    std::thread client([&] {
+        exchange = Query(L"flood", 2, timeoutMs, target);
+        SetEvent(finishedEvent);
+    });
+    const bool finished = WaitForSingleObject(finishedEvent, 3000) == WAIT_OBJECT_0;
+    const ULONGLONG elapsed = finished ? GetTickCount64() - started : 0;
+    SetEvent(stop);
+    client.join();
+    server.join();
+    CloseHandle(finishedEvent);
+    CloseHandle(stop);
+    return {finished, elapsed, exchange};
+}
+
 bool WaitForSearchMessage(UINT message, uint32_t expectedId, std::vector<uint32_t>* seen = nullptr, DWORD timeoutMs = 3000)
 {
     const ULONGLONG deadline = GetTickCount64() + timeoutMs;
@@ -594,7 +674,12 @@ bool WaitForSearchMessage(UINT message, uint32_t expectedId, std::vector<uint32_
 // A sequence of SDK 3 pipe instances that holds each response until the test releases it.
 class FakePipeSequence {
 public:
-    explicit FakePipeSequence(size_t requests) : name_(UniqueName()), release_(requests, nullptr), received_(requests, nullptr), requests_(requests)
+    explicit FakePipeSequence(size_t requests, size_t totalMatches = 0)
+        : name_(UniqueName()),
+          totalMatches_(totalMatches),
+          release_(requests, nullptr),
+          received_(requests, nullptr),
+          requests_(requests)
     {
         if (requests == 0)
             return;
@@ -660,7 +745,7 @@ private:
         HANDLE io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!io)
             return;
-        const Bytes response = MakeSdk3SearchResponse({});
+        const Bytes response = MakeSdk3SearchResponse({}, 0, totalMatches_);
         for (size_t i = 0; i < requests_.size(); ++i) {
             if (!TestConnectNamedPipe(pipe, io))
                 break;
@@ -692,6 +777,7 @@ private:
     }
 
     std::wstring name_;
+    size_t totalMatches_ = 0;
     std::vector<HANDLE> release_;
     std::vector<HANDLE> received_;
     std::vector<Bytes> requests_;
@@ -898,6 +984,30 @@ TEST(EverythingIpcTransportTest, StalledSdk3LeavesBudgetForSdk2)
     EXPECT_EQ(fallback.state.requestData, sdk2::kCopyDataQuery2W);
 }
 
+TEST(EverythingIpcTransportTest, RejectsEmptyContinuationFramesImmediately)
+{
+    Bytes emptyMore;
+    AppendU32(emptyMore, sdk3::kResponseOkMoreData);
+    AppendU32(emptyMore, 0);
+    const FloodOutcome outcome = QueryAgainstFloodingPipe(emptyMore, 1000);
+    EXPECT_TRUE(outcome.finished);
+    EXPECT_LT(outcome.elapsedMs, 900u);
+    EXPECT_FALSE(outcome.exchange.ok);
+}
+
+TEST(EverythingIpcTransportTest, StopsBufferedContinuationFloodAtSdk3Deadline)
+{
+    Bytes continuous;
+    AppendU32(continuous, sdk3::kResponseOkMoreData);
+    AppendU32(continuous, 1);
+    AppendU8(continuous, 0);
+    const FloodOutcome outcome = QueryAgainstFloodingPipe(continuous, 900);
+    EXPECT_TRUE(outcome.finished);
+    EXPECT_GE(outcome.elapsedMs, 500u);
+    EXPECT_LT(outcome.elapsedMs, 1600u);
+    EXPECT_FALSE(outcome.exchange.ok);
+}
+
 TEST(EverythingIpcTransportTest, FallsBackToSdk2WindowQuery2)
 {
     FakeWindowServer server(false);
@@ -991,7 +1101,7 @@ TEST(EverythingSearchTest, KeepsOnlyLatestQueryWhenEarlierRequestIsInFlight)
 
 TEST(EverythingSearchTest, DiscardsUnconsumedResultWhenNewQueryStarts)
 {
-    FakePipeSequence pipes(2);
+    FakePipeSequence pipes(2, 257);
     ASSERT_TRUE(pipes.Ok());
     const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
     ASSERT_NE(notify, nullptr);
@@ -1015,7 +1125,35 @@ TEST(EverythingSearchTest, DiscardsUnconsumedResultWhenNewQueryStarts)
         EXPECT_EQ(pipes.Request(1), sdk3::BuildSearchRequest(L"second", 5));
         pipes.Release(1);
         ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, second));
-        EXPECT_TRUE(search.Take(second, results));
+        std::uint64_t total = 0;
+        bool ok = false;
+        EXPECT_TRUE(search.Take(second, results, &total, &ok));
+        EXPECT_TRUE(ok);
+        EXPECT_EQ(total, 257u);
+    }
+    DestroyWindow(notify);
+}
+
+TEST(EverythingSearchTest, ReportsWhenTheEverythingQueryFailed)
+{
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x125;
+    {
+        atrium::everything::Options options;
+        options.timeoutMs = 120;
+        options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+        options.target.sdk3Pipes = {L"\\\\.\\pipe\\AtriumEverythingTest-Missing-" + std::to_wstring(GetCurrentProcessId())};
+        atrium::everything::Search search(notify, kReadyMessage, options);
+        const std::uint32_t id = search.Query(L"missing", 5);
+        ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, id));
+        std::vector<atrium::filesearch::Result> results;
+        std::uint64_t total = 99;
+        bool ok = true;
+        ASSERT_TRUE(search.Take(id, results, &total, &ok));
+        EXPECT_FALSE(ok);
+        EXPECT_EQ(total, 0u);
+        EXPECT_TRUE(results.empty());
     }
     DestroyWindow(notify);
 }
@@ -1053,7 +1191,7 @@ TEST(EverythingSearchLiveTest, PublicSearchCompletesWhenEverythingIsRunning)
         std::vector<atrium::filesearch::Result> results;
         std::uint64_t total = 0;
         EXPECT_TRUE(search.Take(id, results, &total));
-        EXPECT_EQ(total, results.size());
+        EXPECT_GE(total, static_cast<std::uint64_t>(results.size()));
         for (const auto& result : results)
             EXPECT_FALSE(result.path.empty());
     }
