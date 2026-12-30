@@ -1,0 +1,823 @@
+// Everything SDK IPC tests: wire codecs, the SDK 3 named pipe transport, the SDK 2
+// window-message transport (including the 1.4.0 legacy fallback), and a live smoke test
+// when Everything is running on this machine.
+#include "shell/everything_ipc.h"
+#include "shell/everything_search.h"
+
+#include <gtest/gtest.h>
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace atrium::everything::ipc;
+
+using Bytes = std::vector<std::uint8_t>;
+
+constexpr UINT kFakeSendReplyMessage = WM_APP + 0x121;
+
+void AppendU8(Bytes& out, std::uint8_t value) { out.push_back(value); }
+
+void AppendU16(Bytes& out, std::uint16_t value)
+{
+    out.push_back(static_cast<std::uint8_t>(value & 0xffu));
+    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xffu));
+}
+
+void AppendU32(Bytes& out, std::uint32_t value)
+{
+    for (unsigned shift = 0; shift < 32; shift += 8)
+        out.push_back(static_cast<std::uint8_t>((value >> shift) & 0xffu));
+}
+
+void AppendU64(Bytes& out, std::uint64_t value)
+{
+    for (unsigned shift = 0; shift < 64; shift += 8)
+        out.push_back(static_cast<std::uint8_t>((value >> shift) & 0xffu));
+}
+
+void AppendSizeT(Bytes& out, size_t value)
+{
+    for (unsigned shift = 0; shift < sizeof(size_t) * 8; shift += 8)
+        out.push_back(static_cast<std::uint8_t>((value >> shift) & 0xffu));
+}
+
+void AppendVlq(Bytes& out, size_t value)
+{
+    if (value < 0xffu) {
+        AppendU8(out, static_cast<std::uint8_t>(value));
+        return;
+    }
+    value -= 0xffu;
+    AppendU8(out, 0xff);
+    if (value < 0xffffu) {
+        AppendU16(out, static_cast<std::uint16_t>(value));
+        return;
+    }
+    value -= 0xffffu;
+    AppendU8(out, 0xff);
+    AppendU8(out, 0xff);
+    if (value < 0xffffffffu) {
+        AppendU32(out, static_cast<std::uint32_t>(value));
+        return;
+    }
+    value -= 0xffffffffu;
+    for (int i = 0; i < 4; ++i)
+        AppendU8(out, 0xff);
+    AppendU64(out, static_cast<std::uint64_t>(value));
+}
+
+void WriteU32(Bytes& out, size_t offset, std::uint32_t value)
+{
+    for (size_t i = 0; i < 4; ++i)
+        out[offset + i] = static_cast<std::uint8_t>((value >> (8 * i)) & 0xffu);
+}
+
+std::uint16_t GetU16(const std::uint8_t* data)
+{
+    std::uint16_t value = 0;
+    std::memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+std::uint32_t GetU32(const std::uint8_t* data)
+{
+    std::uint32_t value = 0;
+    std::memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+std::uint64_t GetU64(const std::uint8_t* data)
+{
+    std::uint64_t value = 0;
+    std::memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+std::uint32_t GetU32(const Bytes& data, size_t offset) { return GetU32(data.data() + offset); }
+
+bool ReadVlq(const Bytes& data, size_t& pos, size_t& value)
+{
+    if (pos >= data.size())
+        return false;
+    const std::uint8_t byte = data[pos++];
+    if (byte < 0xffu) {
+        value = byte;
+        return true;
+    }
+    if (pos + 2 > data.size())
+        return false;
+    const std::uint16_t word = GetU16(data.data() + pos);
+    pos += 2;
+    if (word < 0xffffu) {
+        value = 0xffu + static_cast<size_t>(word);
+        return true;
+    }
+    if (pos + 4 > data.size())
+        return false;
+    const std::uint32_t dword = GetU32(data.data() + pos);
+    pos += 4;
+    value = 0xffu + 0xffffu + static_cast<size_t>(dword);
+    return true;
+}
+
+size_t ReadSizeT(const Bytes& data, size_t& pos)
+{
+    if (sizeof(size_t) == 8) {
+        const std::uint64_t value = GetU64(data.data() + pos);
+        pos += 8;
+        return static_cast<size_t>(value);
+    }
+    const std::uint32_t value = GetU32(data.data() + pos);
+    pos += 4;
+    return value;
+}
+
+std::string Utf8(const std::wstring& text)
+{
+    if (text.empty())
+        return {};
+    const int count = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(std::max(count, 0)), '\0');
+    if (count > 0)
+        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), count, nullptr, nullptr);
+    return out;
+}
+
+void AppendWideField(Bytes& out, const std::wstring& text)
+{
+    AppendU32(out, static_cast<std::uint32_t>(text.size()));
+    for (const wchar_t ch : text)
+        AppendU16(out, static_cast<std::uint16_t>(ch));
+    AppendU16(out, 0);
+}
+
+void AppendWideZ(Bytes& out, const std::wstring& text)
+{
+    for (const wchar_t ch : text)
+        AppendU16(out, static_cast<std::uint16_t>(ch));
+    AppendU16(out, 0);
+}
+
+void AppendPString(Bytes& out, const std::string& text)
+{
+    AppendVlq(out, text.size());
+    out.insert(out.end(), text.begin(), text.end());
+}
+
+Bytes MakeList2FullPath(const std::vector<std::wstring>& paths)
+{
+    const size_t count = paths.size();
+    Bytes out;
+    AppendU32(out, static_cast<std::uint32_t>(count)); // totitems
+    AppendU32(out, static_cast<std::uint32_t>(count)); // numitems
+    AppendU32(out, 0);                                 // offset
+    AppendU32(out, sdk2::kRequestFullPathAndName);
+    AppendU32(out, sdk2::kSortNameAscending);
+    const size_t itemsStart = out.size();
+    out.resize(out.size() + count * 8, 0);
+    for (size_t i = 0; i < count; ++i) {
+        const size_t dataOffset = out.size();
+        WriteU32(out, itemsStart + i * 8, 1); // flag: folder (parsing must ignore it)
+        WriteU32(out, itemsStart + i * 8 + 4, static_cast<std::uint32_t>(dataOffset));
+        AppendWideField(out, paths[i]);
+    }
+    return out;
+}
+
+Bytes MakeList2NamePath(const std::vector<std::pair<std::wstring, std::wstring>>& items)
+{
+    const size_t count = items.size();
+    Bytes out;
+    AppendU32(out, static_cast<std::uint32_t>(count));
+    AppendU32(out, static_cast<std::uint32_t>(count));
+    AppendU32(out, 0);
+    AppendU32(out, 0x00000001u | 0x00000002u); // FILE_NAME | PATH
+    AppendU32(out, sdk2::kSortNameAscending);
+    const size_t itemsStart = out.size();
+    out.resize(out.size() + count * 8, 0);
+    for (size_t i = 0; i < count; ++i) {
+        const size_t dataOffset = out.size();
+        WriteU32(out, itemsStart + i * 8, 0);
+        WriteU32(out, itemsStart + i * 8 + 4, static_cast<std::uint32_t>(dataOffset));
+        AppendWideField(out, items[i].first);  // name first
+        AppendWideField(out, items[i].second); // then path
+    }
+    return out;
+}
+
+Bytes MakeList2NoPathFlag()
+{
+    Bytes out;
+    AppendU32(out, 1);
+    AppendU32(out, 1);
+    AppendU32(out, 0);
+    AppendU32(out, 0);
+    AppendU32(out, sdk2::kSortNameAscending);
+    AppendU32(out, 0);
+    AppendU32(out, 0);
+    return out;
+}
+
+Bytes MakeLegacyList(const std::vector<std::pair<std::wstring, std::wstring>>& items)
+{
+    // Each item is {path, name}.
+    const size_t count = items.size();
+    Bytes out;
+    AppendU32(out, static_cast<std::uint32_t>(count)); // totfolders
+    AppendU32(out, static_cast<std::uint32_t>(count)); // totfiles
+    AppendU32(out, static_cast<std::uint32_t>(count)); // totitems
+    AppendU32(out, static_cast<std::uint32_t>(count)); // numfolders
+    AppendU32(out, 0);                                 // numfiles
+    AppendU32(out, static_cast<std::uint32_t>(count)); // numitems
+    AppendU32(out, 0);                                 // offset
+    const size_t itemsStart = out.size();
+    out.resize(out.size() + count * 12, 0);
+    for (size_t i = 0; i < count; ++i) {
+        const size_t filenameOffset = out.size();
+        AppendWideZ(out, items[i].second);
+        const size_t pathOffset = out.size();
+        AppendWideZ(out, items[i].first);
+        WriteU32(out, itemsStart + i * 12, 1);
+        WriteU32(out, itemsStart + i * 12 + 4, static_cast<std::uint32_t>(filenameOffset));
+        WriteU32(out, itemsStart + i * 12 + 8, static_cast<std::uint32_t>(pathOffset));
+    }
+    return out;
+}
+
+Bytes MakeSdk3SearchResponse(const std::vector<std::wstring>& paths)
+{
+    Bytes out;
+    const DWORD flags = sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0;
+    AppendU32(out, flags);
+    AppendSizeT(out, 0);                       // folder count
+    AppendSizeT(out, paths.size());            // file count
+    AppendSizeT(out, 0);                       // viewport offset
+    AppendSizeT(out, paths.size());            // viewport count
+    AppendVlq(out, 0);                         // sort count
+    AppendVlq(out, 1);                         // property request count
+    AppendU32(out, sdk3::kPropertyIdFullPath);
+    AppendU32(out, 0);
+    AppendU8(out, 15); // PSTRING_FILE_OR_FOLDER_REFERENCE
+    for (const std::wstring& path : paths) {
+        AppendU8(out, 0); // item flags
+        AppendPString(out, Utf8(path));
+    }
+    return out;
+}
+
+Bytes MakeSdk3NamePathResponse(const std::vector<std::pair<std::wstring, std::wstring>>& items)
+{
+    // Each item is {name, path}.
+    Bytes out;
+    const DWORD flags = sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0;
+    AppendU32(out, flags);
+    AppendSizeT(out, 0);
+    AppendSizeT(out, items.size());
+    AppendSizeT(out, 0);
+    AppendSizeT(out, items.size());
+    AppendVlq(out, 0);
+    AppendVlq(out, 3);
+    AppendU32(out, sdk3::kPropertyIdName);
+    AppendU32(out, 0);
+    AppendU8(out, 10); // PSTRING_STRING_REFERENCE
+    AppendU32(out, sdk3::kPropertyIdPath);
+    AppendU32(out, 0);
+    AppendU8(out, 14); // PSTRING_FOLDER_REFERENCE
+    AppendU32(out, 998); // an unrelated numeric property that must be skipped
+    AppendU32(out, 0);
+    AppendU8(out, 3); // DWORD
+    for (const auto& item : items) {
+        AppendU8(out, 0);
+        AppendPString(out, Utf8(item.first));
+        AppendPString(out, Utf8(item.second));
+        AppendU32(out, 42);
+    }
+    return out;
+}
+
+TEST(EverythingIpcSdk2Test, BuildsQuery2WAndLegacyQueryW)
+{
+    const std::wstring text = L"notepad \u9884\u7b97";
+    const Bytes query2 = sdk2::BuildQuery2W(text, 25, 0x1234, 0x77);
+    ASSERT_EQ(query2.size(), 28 + (text.size() + 1) * sizeof(wchar_t));
+    EXPECT_EQ(GetU32(query2, 0), 0x1234u);
+    EXPECT_EQ(GetU32(query2, 4), 0x77u);
+    EXPECT_EQ(GetU32(query2, 8), 0u);
+    EXPECT_EQ(GetU32(query2, 12), 0u);
+    EXPECT_EQ(GetU32(query2, 16), 25u);
+    EXPECT_EQ(GetU32(query2, 20), sdk2::kRequestFullPathAndName);
+    EXPECT_EQ(GetU32(query2, 24), sdk2::kSortNameAscending);
+    for (size_t i = 0; i < text.size(); ++i)
+        EXPECT_EQ(GetU16(query2.data() + 28 + i * 2), static_cast<std::uint16_t>(text[i]));
+    EXPECT_EQ(GetU16(query2.data() + 28 + text.size() * 2), 0u);
+
+    const Bytes legacy = sdk2::BuildLegacyQueryW(text, 7, 0x2222, 0x33);
+    ASSERT_EQ(legacy.size(), 20 + (text.size() + 1) * sizeof(wchar_t));
+    EXPECT_EQ(GetU32(legacy, 0), 0x2222u);
+    EXPECT_EQ(GetU32(legacy, 4), 0x33u);
+    EXPECT_EQ(GetU32(legacy, 8), 0u);
+    EXPECT_EQ(GetU32(legacy, 12), 0u);
+    EXPECT_EQ(GetU32(legacy, 16), 7u);
+    EXPECT_EQ(GetU16(legacy.data() + 20), static_cast<std::uint16_t>(text[0]));
+}
+
+TEST(EverythingIpcSdk2Test, ParsesQuery2FullPathsNamePathAndTruncation)
+{
+    const std::wstring first = L"C:\\Users\\\u7528\u6237\\\u9884\u7b97.xlsx";
+    const std::wstring second = L"D:\\docs";
+    const Bytes full = MakeList2FullPath({first, second});
+    std::vector<std::wstring> paths;
+    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 10, paths));
+    ASSERT_EQ(paths.size(), 2u);
+    EXPECT_EQ(paths[0], first);
+    EXPECT_EQ(paths[1], second);
+
+    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 1, paths));
+    ASSERT_EQ(paths.size(), 1u);
+    EXPECT_EQ(paths[0], first);
+
+    EXPECT_FALSE(sdk2::ParseList2W(full.data(), full.size() - 2, 10, paths));
+    EXPECT_TRUE(paths.empty());
+
+    const Bytes namePath = MakeList2NamePath({{L"report.txt", L"C:\\Work"}});
+    ASSERT_TRUE(sdk2::ParseList2W(namePath.data(), namePath.size(), 10, paths));
+    ASSERT_EQ(paths.size(), 1u);
+    EXPECT_EQ(paths[0], L"C:\\Work\\report.txt");
+
+    const Bytes noPath = MakeList2NoPathFlag();
+    EXPECT_FALSE(sdk2::ParseList2W(noPath.data(), noPath.size(), 10, paths));
+
+    Bytes shortHeader(10, 0);
+    EXPECT_FALSE(sdk2::ParseList2W(shortHeader.data(), shortHeader.size(), 10, paths));
+}
+
+TEST(EverythingIpcSdk2Test, ParsesLegacyListWithPathAndName)
+{
+    const Bytes data = MakeLegacyList({{L"C:\\Users", L"docs"}, {L"ftp://host", L"file.txt"}});
+    std::vector<std::wstring> paths;
+    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 10, paths));
+    ASSERT_EQ(paths.size(), 2u);
+    EXPECT_EQ(paths[0], L"C:\\Users\\docs");
+    EXPECT_EQ(paths[1], L"ftp://host/file.txt");
+
+    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 1, paths));
+    ASSERT_EQ(paths.size(), 1u);
+    EXPECT_EQ(paths[0], L"C:\\Users\\docs");
+    EXPECT_FALSE(sdk2::ParseLegacyListW(data.data(), data.size() - 1, 10, paths));
+}
+
+TEST(EverythingIpcSdk3Test, BuildsSearchRequestPayload)
+{
+    const std::wstring text = L"notepad \u9884\u7b97";
+    const Bytes payload = sdk3::BuildSearchRequest(text, 7);
+    ASSERT_FALSE(payload.empty());
+    size_t pos = 0;
+    const DWORD expectedFlags = sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0;
+    ASSERT_GE(payload.size(), 4u + 1u + 6u);
+    EXPECT_EQ(GetU32(payload, 0), expectedFlags);
+    pos = 4;
+    size_t textLength = 0;
+    ASSERT_TRUE(ReadVlq(payload, pos, textLength));
+    const std::string expectedText = Utf8(text);
+    ASSERT_EQ(textLength, expectedText.size());
+    ASSERT_LE(pos + textLength, payload.size());
+    EXPECT_EQ(std::string(payload.begin() + static_cast<std::ptrdiff_t>(pos), payload.begin() + static_cast<std::ptrdiff_t>(pos + textLength)), expectedText);
+    pos += textLength;
+    EXPECT_EQ(ReadSizeT(payload, pos), 0u); // viewport offset
+    EXPECT_EQ(ReadSizeT(payload, pos), 7u); // viewport count
+    size_t sortCount = 0;
+    ASSERT_TRUE(ReadVlq(payload, pos, sortCount));
+    EXPECT_EQ(sortCount, 1u);
+    EXPECT_EQ(GetU32(payload, pos), sdk3::kPropertyIdName);
+    EXPECT_EQ(GetU32(payload, pos + 4), 0u);
+    pos += 8;
+    size_t propertyCount = 0;
+    ASSERT_TRUE(ReadVlq(payload, pos, propertyCount));
+    EXPECT_EQ(propertyCount, 1u);
+    EXPECT_EQ(GetU32(payload, pos), sdk3::kPropertyIdFullPath);
+    EXPECT_EQ(GetU32(payload, pos + 4), 0u);
+    pos += 8;
+    EXPECT_EQ(pos, payload.size());
+}
+
+TEST(EverythingIpcSdk3Test, BuildSearchRequestEncodesLongVlqAndEmptyText)
+{
+    const std::wstring longText(300, L'a');
+    const Bytes payload = sdk3::BuildSearchRequest(longText, 3);
+    ASSERT_GT(payload.size(), 4u);
+    // 300 = 255 + 45: 0xFF then a little-endian WORD (45).
+    EXPECT_EQ(payload[4], 0xffu);
+    EXPECT_EQ(GetU16(payload.data() + 5), 45u);
+    size_t pos = 4;
+    size_t textLength = 0;
+    ASSERT_TRUE(ReadVlq(payload, pos, textLength));
+    EXPECT_EQ(textLength, 300u);
+
+    const Bytes empty = sdk3::BuildSearchRequest(L"", 1);
+    ASSERT_GT(empty.size(), 5u);
+    EXPECT_EQ(empty[4], 0u); // zero-length text is a single 0 byte
+    size_t emptyPos = 4;
+    size_t emptyLength = 99;
+    ASSERT_TRUE(ReadVlq(empty, emptyPos, emptyLength));
+    EXPECT_EQ(emptyLength, 0u);
+}
+
+TEST(EverythingIpcSdk3Test, ParsesSearchResponseFullPathNamePathAndErrors)
+{
+    const std::wstring longPath = L"C:\\" + std::wstring(280, L'x') + L".txt";
+    const std::wstring unicodePath = L"D:\\\u7528\u6237\\\u9884\u7b97.xlsx";
+    const Bytes payload = MakeSdk3SearchResponse({longPath, unicodePath});
+    std::vector<std::wstring> paths;
+    ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), paths));
+    ASSERT_EQ(paths.size(), 2u);
+    EXPECT_EQ(paths[0], longPath);
+    EXPECT_EQ(paths[1], unicodePath);
+
+    const Bytes named = MakeSdk3NamePathResponse({{L"report.txt", L"C:\\Work"}, {L"dir", L"D:\\Data"}});
+    ASSERT_TRUE(sdk3::ParseSearchResponse(named.data(), named.size(), paths));
+    ASSERT_EQ(paths.size(), 2u);
+    EXPECT_EQ(paths[0], L"C:\\Work\\report.txt");
+    EXPECT_EQ(paths[1], L"D:\\Data\\dir");
+
+    const Bytes truncated(payload.begin(), payload.end() - 2);
+    EXPECT_FALSE(sdk3::ParseSearchResponse(truncated.data(), truncated.size(), paths));
+    EXPECT_TRUE(paths.empty());
+
+    Bytes unsupported;
+    AppendU32(unsupported, sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0);
+    AppendSizeT(unsupported, 0);
+    AppendSizeT(unsupported, 0);
+    AppendSizeT(unsupported, 0);
+    AppendSizeT(unsupported, 1);
+    AppendVlq(unsupported, 0);
+    AppendVlq(unsupported, 1);
+    AppendU32(unsupported, 99);
+    AppendU32(unsupported, 0);
+    AppendU8(unsupported, 21); // PROPVARIANT: not requested and not decoded here
+    AppendU8(unsupported, 0);
+    EXPECT_FALSE(sdk3::ParseSearchResponse(unsupported.data(), unsupported.size(), paths));
+
+    Bytes empty;
+    AppendU32(empty, sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0);
+    AppendSizeT(empty, 0);
+    AppendSizeT(empty, 0);
+    AppendSizeT(empty, 0);
+    AppendSizeT(empty, 0);
+    AppendVlq(empty, 0);
+    AppendVlq(empty, 0);
+    ASSERT_TRUE(sdk3::ParseSearchResponse(empty.data(), empty.size(), paths));
+    EXPECT_TRUE(paths.empty());
+}
+
+// ---- Fake SDK 3 named-pipe server ----
+
+bool TestWaitIo(HANDLE pipe, HANDLE event, OVERLAPPED& overlapped, DWORD timeoutMs, DWORD& transferred)
+{
+    if (WaitForSingleObject(event, timeoutMs) != WAIT_OBJECT_0) {
+        CancelIoEx(pipe, &overlapped);
+        DWORD ignored = 0;
+        GetOverlappedResult(pipe, &overlapped, &ignored, TRUE);
+        return false;
+    }
+    return GetOverlappedResult(pipe, &overlapped, &transferred, FALSE) != FALSE;
+}
+
+bool TestWriteAll(HANDLE pipe, HANDLE event, const std::uint8_t* data, size_t size)
+{
+    size_t offset = 0;
+    while (offset < size) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(size - offset, 65536));
+        OVERLAPPED overlapped{};
+        overlapped.hEvent = event;
+        ResetEvent(event);
+        DWORD written = 0;
+        if (WriteFile(pipe, data + offset, chunk, &written, &overlapped)) {
+            if (written == 0)
+                return false;
+        } else {
+            if (GetLastError() != ERROR_IO_PENDING || !TestWaitIo(pipe, event, overlapped, 3000, written) || written == 0)
+                return false;
+        }
+        offset += written;
+    }
+    return true;
+}
+
+bool TestReadExact(HANDLE pipe, HANDLE event, std::uint8_t* data, size_t size)
+{
+    size_t offset = 0;
+    while (offset < size) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(size - offset, 65536));
+        OVERLAPPED overlapped{};
+        overlapped.hEvent = event;
+        ResetEvent(event);
+        DWORD read = 0;
+        if (ReadFile(pipe, data + offset, chunk, &read, &overlapped)) {
+            if (read == 0)
+                return false;
+        } else {
+            if (GetLastError() != ERROR_IO_PENDING || !TestWaitIo(pipe, event, overlapped, 3000, read) || read == 0)
+                return false;
+        }
+        offset += read;
+    }
+    return true;
+}
+
+bool TestConnectNamedPipe(HANDLE pipe, HANDLE event)
+{
+    OVERLAPPED overlapped{};
+    overlapped.hEvent = event;
+    ResetEvent(event);
+    if (ConnectNamedPipe(pipe, &overlapped))
+        return true;
+    const DWORD error = GetLastError();
+    if (error == ERROR_PIPE_CONNECTED)
+        return true;
+    if (error != ERROR_IO_PENDING)
+        return false;
+    if (WaitForSingleObject(event, 3000) != WAIT_OBJECT_0) {
+        CancelIoEx(pipe, &overlapped);
+        DWORD ignored = 0;
+        GetOverlappedResult(pipe, &overlapped, &ignored, TRUE);
+        return false;
+    }
+    DWORD transferred = 0;
+    return GetOverlappedResult(pipe, &overlapped, &transferred, FALSE) != FALSE;
+}
+
+bool TestWriteFrame(HANDLE pipe, HANDLE event, DWORD code, const std::uint8_t* data, size_t size)
+{
+    Bytes frame;
+    AppendU32(frame, code);
+    AppendU32(frame, static_cast<std::uint32_t>(size));
+    frame.insert(frame.end(), data, data + size);
+    return TestWriteAll(pipe, event, frame.data(), frame.size());
+}
+
+TEST(EverythingIpcTransportTest, UsesSdk3NamedPipeAndAssemblesFrames)
+{
+    const std::wstring pipeName = L"\\\\.\\pipe\\AtriumEverythingTest-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    HANDLE serverPipe = CreateNamedPipeW(pipeName.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 65536,
+                                         65536, 0, nullptr);
+    ASSERT_NE(serverPipe, INVALID_HANDLE_VALUE);
+
+    const std::vector<std::wstring> expectedPaths = {L"C:\\fake\\one.txt", L"D:\\fake\\two"};
+    const Bytes responsePayload = MakeSdk3SearchResponse(expectedPaths);
+    DWORD requestCommand = 0;
+    Bytes requestPayload;
+    bool served = false;
+    std::thread server([&] {
+        HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (event && TestConnectNamedPipe(serverPipe, event)) {
+            std::uint8_t header[8]{};
+            if (TestReadExact(serverPipe, event, header, sizeof(header))) {
+                requestCommand = GetU32(header);
+                const DWORD payloadSize = GetU32(header + 4);
+                if (payloadSize <= (1u << 20)) {
+                    requestPayload.resize(payloadSize);
+                    if (TestReadExact(serverPipe, event, requestPayload.data(), requestPayload.size())) {
+                        const size_t split = responsePayload.size() / 2;
+                        served = TestWriteFrame(serverPipe, event, sdk3::kResponseOkMoreData, responsePayload.data(), split) &&
+                                 TestWriteFrame(serverPipe, event, sdk3::kResponseOk, responsePayload.data() + split, responsePayload.size() - split);
+                    }
+                }
+            }
+        }
+        if (event)
+            CloseHandle(event);
+        CloseHandle(serverPipe);
+    });
+
+    Target target;
+    target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+    target.sdk3Pipes = {pipeName};
+    const Exchange exchange = Query(L"notepad", expectedPaths.size(), 3000, target);
+    server.join();
+
+    EXPECT_TRUE(exchange.ok);
+    EXPECT_TRUE(exchange.namedPipe);
+    EXPECT_EQ(exchange.paths, expectedPaths);
+    EXPECT_TRUE(served);
+    EXPECT_EQ(requestCommand, sdk3::kCommandSearch);
+    EXPECT_EQ(requestPayload, sdk3::BuildSearchRequest(L"notepad", expectedPaths.size()));
+}
+
+// ---- Fake SDK 2 window-message server ----
+
+struct FakeWindowState {
+    HWND hwnd = nullptr;
+    DWORD threadId = 0;
+    bool legacyOnly = false;
+    DWORD requestData = 0;
+    Bytes request;
+    Bytes reply;
+    HWND replyWindow = nullptr;
+    DWORD replyId = 0;
+};
+
+LRESULT CALLBACK FakeEverythingWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    (void)wParam;
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        auto* state = static_cast<FakeWindowState*>(create->lpCreateParams);
+        state->hwnd = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+    auto* state = reinterpret_cast<FakeWindowState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!state)
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    if (message == WM_COPYDATA) {
+        const auto* copy = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
+        if (!copy || !copy->lpData || copy->cbData < 8)
+            return FALSE;
+        if (copy->dwData == sdk2::kCopyDataQuery2W && state->legacyOnly)
+            return FALSE; // simulate Everything 1.4.0, which only understands the legacy query
+        const auto* data = static_cast<const std::uint8_t*>(copy->lpData);
+        state->requestData = static_cast<DWORD>(copy->dwData);
+        state->request.assign(data, data + copy->cbData);
+        state->replyWindow = reinterpret_cast<HWND>(static_cast<DWORD_PTR>(GetU32(data)));
+        state->replyId = GetU32(data + 4);
+        state->reply =
+            copy->dwData == sdk2::kCopyDataQuery2W ? MakeList2FullPath({L"C:\\fake\\one.txt", L"D:\\fake\\two"}) : MakeLegacyList({{L"C:\\Users", L"docs"}});
+        PostMessageW(hwnd, kFakeSendReplyMessage, 0, 0);
+        return TRUE;
+    }
+    if (message == kFakeSendReplyMessage) {
+        COPYDATASTRUCT copy{};
+        copy.dwData = state->replyId;
+        copy.cbData = static_cast<DWORD>(state->reply.size());
+        copy.lpData = state->reply.data();
+        if (state->replyWindow)
+            SendMessageW(state->replyWindow, WM_COPYDATA, reinterpret_cast<WPARAM>(hwnd), reinterpret_cast<LPARAM>(&copy));
+        return 0;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+struct FakeWindowServer {
+    std::wstring className;
+    FakeWindowState state;
+    HANDLE ready = nullptr;
+    std::thread thread;
+
+    explicit FakeWindowServer(bool legacyOnly)
+    {
+        className = L"AtriumEverythingTestServer" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64());
+        state.legacyOnly = legacyOnly;
+        ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        thread = std::thread([this] {
+            state.threadId = GetCurrentThreadId();
+            WNDCLASSEXW windowClass{};
+            windowClass.cbSize = sizeof(windowClass);
+            windowClass.lpfnWndProc = FakeEverythingWindowProc;
+            windowClass.hInstance = GetModuleHandleW(nullptr);
+            windowClass.lpszClassName = className.c_str();
+            RegisterClassExW(&windowClass);
+            HWND hwnd = CreateWindowExW(0, className.c_str(), L"", 0, 0, 0, 0, 0, nullptr, nullptr, windowClass.hInstance, &state);
+            state.hwnd = hwnd;
+            if (ready)
+                SetEvent(ready);
+            if (hwnd) {
+                MSG msg{};
+                while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if (hwnd)
+                DestroyWindow(hwnd);
+            UnregisterClassW(className.c_str(), windowClass.hInstance);
+        });
+        if (ready)
+            WaitForSingleObject(ready, 3000);
+    }
+
+    ~FakeWindowServer()
+    {
+        if (state.threadId)
+            PostThreadMessageW(state.threadId, WM_QUIT, 0, 0);
+        if (thread.joinable())
+            thread.join();
+        if (ready)
+            CloseHandle(ready);
+    }
+
+    FakeWindowServer(const FakeWindowServer&) = delete;
+    FakeWindowServer& operator=(const FakeWindowServer&) = delete;
+};
+
+Target FakeSdk2Target(const std::wstring& className)
+{
+    Target target;
+    target.sdk2WindowClass = className;
+    target.sdk3Pipes = {L"\\\\.\\pipe\\AtriumEverythingTest-Missing-" + std::to_wstring(GetCurrentProcessId())};
+    return target;
+}
+
+TEST(EverythingIpcTransportTest, FallsBackToSdk2WindowQuery2)
+{
+    FakeWindowServer server(false);
+    const Exchange exchange = Query(L"fake", 2, 3000, FakeSdk2Target(server.className));
+
+    EXPECT_TRUE(exchange.ok);
+    EXPECT_FALSE(exchange.namedPipe);
+    ASSERT_EQ(exchange.paths.size(), 2u);
+    EXPECT_EQ(exchange.paths[0], L"C:\\fake\\one.txt");
+    EXPECT_EQ(exchange.paths[1], L"D:\\fake\\two");
+    EXPECT_EQ(server.state.requestData, sdk2::kCopyDataQuery2W);
+    ASSERT_GE(server.state.request.size(), 36u);
+    EXPECT_NE(GetU32(server.state.request, 0), 0u); // reply window
+    EXPECT_EQ(GetU32(server.state.request, 4), sdk2::kReplyMessage);
+    EXPECT_EQ(GetU32(server.state.request, 8), 0u); // search flags
+    EXPECT_EQ(GetU32(server.state.request, 16), 2u); // max results
+    EXPECT_EQ(GetU32(server.state.request, 20), sdk2::kRequestFullPathAndName);
+    EXPECT_EQ(GetU32(server.state.request, 24), sdk2::kSortNameAscending);
+    EXPECT_EQ(GetU16(server.state.request.data() + 28), static_cast<std::uint16_t>(L'f'));
+    EXPECT_EQ(GetU16(server.state.request.data() + 28 + 4 * 2), 0u);
+}
+
+TEST(EverythingIpcTransportTest, FallsBackToLegacyQueryForEverything140)
+{
+    FakeWindowServer server(true);
+    const Exchange exchange = Query(L"fake", 3, 3000, FakeSdk2Target(server.className));
+
+    EXPECT_TRUE(exchange.ok);
+    EXPECT_FALSE(exchange.namedPipe);
+    ASSERT_EQ(exchange.paths.size(), 1u);
+    EXPECT_EQ(exchange.paths[0], L"C:\\Users\\docs");
+    EXPECT_EQ(server.state.requestData, sdk2::kCopyDataQueryW);
+    ASSERT_GE(server.state.request.size(), 20u);
+    EXPECT_EQ(GetU32(server.state.request, 4), 1u); // distinct legacy reply id
+    EXPECT_EQ(GetU32(server.state.request, 16), 3u);
+    EXPECT_EQ(GetU16(server.state.request.data() + 20), static_cast<std::uint16_t>(L'f'));
+}
+
+TEST(EverythingIpcTransportTest, EmptyQueryOrZeroResults)
+{
+    const Exchange skipped = Query(L"", 5, 100, Target{});
+    EXPECT_FALSE(skipped.ok);
+
+    const Exchange zero = Query(L"notepad", 0, 100, Target{});
+    EXPECT_FALSE(zero.ok);
+
+    Target missing;
+    missing.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+    missing.sdk3Pipes = {L"\\\\.\\pipe\\AtriumEverythingTest-Missing-" + std::to_wstring(GetCurrentProcessId())};
+    const Exchange absent = Query(L"notepad", 5, 200, missing);
+    EXPECT_FALSE(absent.ok);
+    EXPECT_TRUE(absent.paths.empty());
+}
+
+TEST(EverythingSearchLiveTest, PublicSearchCompletesWhenEverythingIsRunning)
+{
+    if (!EndpointPresent())
+        GTEST_SKIP() << "Everything is not running";
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x122;
+    {
+        atrium::everything::Options options;
+        options.timeoutMs = 3000;
+        atrium::everything::Search search(notify, kReadyMessage, options);
+        if (!search.Available()) {
+            DestroyWindow(notify);
+            GTEST_SKIP() << "Everything IPC window is unavailable";
+        }
+        const std::uint32_t id = search.Query(L"notepad", 5);
+        bool got = false;
+        const ULONGLONG deadline = GetTickCount64() + 6000;
+        while (!got && GetTickCount64() < deadline) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == kReadyMessage && static_cast<std::uint32_t>(msg.wParam) == id)
+                    got = true;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (!got)
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
+        }
+        EXPECT_TRUE(got);
+        std::vector<atrium::filesearch::Result> results;
+        std::uint64_t total = 0;
+        EXPECT_TRUE(search.Take(id, results, &total));
+        EXPECT_EQ(total, results.size());
+        for (const auto& result : results)
+            EXPECT_FALSE(result.path.empty());
+    }
+    DestroyWindow(notify);
+}
+
+} // namespace

@@ -83,6 +83,11 @@
 | `showSpotlight` | bool | | true | 在任务栏显示聚焦搜索。`spotlight` 总开关关闭时，任务栏、菜单栏和快捷键均停用，保留各自偏好。 |
 | `spotlightWsl` | bool | | true | 聚焦搜索查找正在运行的 WSL 发行版的用户主目录，并允许用 `wsl:` 单独查找。与增强搜索无关。关闭后不再读取 WSL，`wsl:` 也不返回结果。文件名索引只保存在当前用户的 Atrium 进程内。 |
 | `spotlightShortcut` | string | `alt+space` / `ctrl+space` / `off` | `alt+space` | 开启聚焦搜索后，快捷键可独立于两个图标使用。`off` 仅关闭快捷键。 |
+| `spotlightEverything` | bool | | false | 与 Everything 联动：通过 Everything SDK 进程间通信使用现有 Everything 1.4/1.5 的数据库，不启动额外的索引服务。与 `spotlightIndexer` 独立；缺少此键的旧设置保持关闭。 |
+| `spotlightIndexer` | bool | | false | 允许使用 Atrium 自带的 `AtriumIndexer` NTFS 索引服务为聚焦搜索提供文件结果。与 `spotlightEverything` 独立；默认关闭。 |
+| `spotlightEverythingPath` | string | | `""` | 兼容保留的 Everything 路径；SDK 进程间通信不需要此路径。 |
+| `spotlightEverythingTimeoutMs` | number | 500–30000 ms | 5000 | 每次 Everything 查询的超时时间。 |
+| `spotlightEverythingFallback` | string | `userfolders` / `none` | `userfolders` | Everything 进程未运行时的回退：`userfolders` 搜索个人文件夹，`none` 不返回文件结果。已运行的 Everything 查询超时或失败时，本次请求不显示文件结果。 |
 | `sidebar` | bool | | false | 侧边栏模块总开关 |
 | `sidebarOnLeft` | bool | | false | 放在屏幕左侧；默认右侧。台前调度开启时不得与 `stageOnRight` 所在一侧相同（设置中心阻止这种组合） |
 | `sidebarClipboard` | bool | | true | 剪贴板分区 |

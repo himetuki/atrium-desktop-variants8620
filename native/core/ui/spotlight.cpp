@@ -108,6 +108,17 @@ Spotlight::Spotlight(HINSTANCE instance, AppCatalog& catalog)
     iconThread_ = std::thread([this, ui = surface_.Hwnd()] { IconWorker(ui); });
 }
 
+void Spotlight::SetSearchOptions(const SearchOptions& options)
+{
+    searchOptions_ = options;
+    if (Visible())
+        Close();
+    fileSearch_.reset();
+    everythingSearch_.reset();
+    fileQuery_ = 0;
+    fileQueryEverything_ = false;
+}
+
 Spotlight::~Spotlight()
 {
     if (mouseWatcherToken_ > 0)
@@ -153,6 +164,7 @@ void Spotlight::Open(RECT work, HWND previous)
     scrollBarVis_ = {};
     states_.Clear();
     fileQuery_ = 0;
+    fileQueryEverything_ = false;
     const float s = PopupScale(work);
     const float workWDip = float(work.right - work.left) / s;
     const float workHDip = float(work.bottom - work.top) / s;
@@ -185,9 +197,17 @@ void Spotlight::Open(RECT work, HWND previous)
         mouseWatcherToken_ = KeyboardHook::Instance().AddMouseDownWatcher(surface_.Hwnd(), kOutsideClickMsg);
     lastPaint_ = ClockMs();
     catalog_.Refresh();
-    if (!fileSearch_) {
-        fileSearch_ = std::make_unique<filesearch::FileSearch>(surface_.Hwnd(), kFilesMsg);
+    if (!fileSearch_ && (!searchOptions_.everything || searchOptions_.fallbackUserFolders)) {
+        filesearch::Options options;
+        options.disableService = !searchOptions_.indexer || searchOptions_.everything;
+        fileSearch_ = std::make_unique<filesearch::FileSearch>(surface_.Hwnd(), kFilesMsg, options);
         fileSearch_->Start();
+    }
+    if (searchOptions_.everything && !everythingSearch_) {
+        everything::Options options;
+        options.executablePath = searchOptions_.everythingPath;
+        options.timeoutMs = searchOptions_.everythingTimeoutMs;
+        everythingSearch_ = std::make_unique<everything::Search>(surface_.Hwnd(), kFilesMsg, options);
     }
 }
 
@@ -208,6 +228,7 @@ void Spotlight::Close()
     KillTimer(surface_.Hwnd(), kScrollFadeTimer);
     field_.SetFocused(false);
     fileQuery_ = 0; // a late answer is dropped
+    fileQueryEverything_ = false;
     // Drop work for the closed list. Explicit "show in folder" requests still run.
     {
         std::lock_guard lock(iconMu_);
@@ -245,6 +266,7 @@ void Spotlight::SetIncludeWsl(bool on)
     if (!on && fileSearch_)
         fileSearch_->ForgetWsl();
     fileQuery_ = 0; // an answer still on its way may hold WSL's names
+    fileQueryEverything_ = false;
     if (Visible() && !closing_)
         QueryChanged(results_.GetScope(), on ? results_.GetSource() : Source::All);
 }
@@ -280,7 +302,7 @@ spotlight::Context Spotlight::SearchContext(std::wstring_view query, Scope scope
             return {spotlight::FileHint::EnableWsl};
         return {};
     }
-    if (fileSearch_ && fileSearch_->GetStatus().source == filesearch::Source::UserFolders)
+    if (!searchOptions_.everything && fileSearch_ && fileSearch_->GetStatus().source == filesearch::Source::UserFolders)
         return {spotlight::FileHint::EnableEnhanced};
     return {};
 }
@@ -313,13 +335,14 @@ void Spotlight::QueryChanged(Scope scope, Source source)
     scroll_ = scrollTarget_ = 0;
     hover_ = headerActionHover_ = -1;
     fileQuery_ = 0;
+    fileQueryEverything_ = false;
     const std::wstring& query = field_.Text();
     const auto index = catalog_.StartIndex();
     results_.SetQuery(query, scope, *index, SearchContext(query, scope, source), source);
     ResultsChanged();
     field_.SetPlaceholder(Tr(scope == Scope::All ? L"Spotlight Search" : kScopeHints[size_t(scope) - 1]), false);
     KillTimer(surface_.Hwnd(), kQueryTimer);
-    if (fileSearch_ && results_.WantsFiles())
+    if ((fileSearch_ || everythingSearch_) && results_.WantsFiles())
         SetTimer(surface_.Hwnd(), kQueryTimer, kQueryDelayMs, nullptr);
     surface_.Invalidate();
     field_.PlaceIme();
@@ -327,20 +350,35 @@ void Spotlight::QueryChanged(Scope scope, Source source)
 
 void Spotlight::AskFiles()
 {
+    if (!Visible() || !results_.WantsFiles())
+        return;
     const bool onlyWsl = results_.OnlyWsl();
-    if (!fileSearch_ || !Visible() || !results_.WantsFiles() || (!includeWsl_ && onlyWsl))
+    if (!includeWsl_ && onlyWsl)
         return;
     const std::wstring& raw = results_.Query();
+    const Source source = results_.EffectiveSource();
+    if (everythingSearch_ && everythingSearch_->Available() && source != Source::Wsl && !filesearch::IsWslQuery(raw)) {
+        fileQuery_ = everythingSearch_->Query(raw, kFilesMax);
+        fileQueryEverything_ = true;
+        return;
+    }
+    if (!fileSearch_)
+        return;
     std::wstring text = (onlyWsl && !filesearch::IsWslQuery(raw)) ? (L"wsl:" + raw) : raw;
-    const bool askWsl = results_.EffectiveSource() == Source::Windows ? false : includeWsl_;
+    const bool askWsl = source == Source::Windows ? false : includeWsl_;
     fileQuery_ = fileSearch_->Query(std::move(text), kFilesMax, false, askWsl);
+    fileQueryEverything_ = false;
 }
 
 void Spotlight::OnFiles(uint32_t id)
 {
     std::vector<filesearch::Result> found;
     uint64_t totalMatches = 0;
-    if (!fileSearch_ || id != fileQuery_ || !fileSearch_->Take(id, found, &totalMatches))
+    if (id != fileQuery_)
+        return;
+    const bool took = fileQueryEverything_ ? (everythingSearch_ && everythingSearch_->Take(id, found, &totalMatches)) :
+                                             (fileSearch_ && fileSearch_->Take(id, found, &totalMatches));
+    if (!took)
         return;
     // In the index's order: the names as typed first, the places people keep things before the rest.
     results_.SetFiles(std::move(found), totalMatches, FriendlyFolder, SearchContext(results_.Query(), results_.GetScope(), results_.GetSource()));

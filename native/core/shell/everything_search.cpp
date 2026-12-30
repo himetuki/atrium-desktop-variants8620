@@ -1,0 +1,128 @@
+#include "shell/everything_search.h"
+
+#include "shell/everything_ipc.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <utility>
+
+namespace atrium::everything {
+
+struct Search::Impl {
+    struct Request {
+        uint32_t id = 0;
+        std::wstring text;
+        size_t maxResults = 0;
+    };
+
+    HWND notify = nullptr;
+    UINT message = 0;
+    Options options;
+
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<Request> pending;
+    std::map<uint32_t, std::vector<filesearch::Result>> ready;
+    bool stop = false;
+    uint32_t nextId = 1;
+    std::thread worker;
+
+    explicit Impl(HWND wnd, UINT msg, Options opts) : notify(wnd), message(msg), options(std::move(opts))
+    {
+        worker = std::thread([this] { Run(); });
+    }
+
+    ~Impl()
+    {
+        {
+            std::lock_guard lock(mutex);
+            stop = true;
+        }
+        wake.notify_all();
+        if (worker.joinable())
+            worker.join();
+    }
+
+    std::vector<filesearch::Result> QueryEverything(const std::wstring& text, size_t maxResults) const
+    {
+        std::vector<filesearch::Result> results;
+        if (text.empty() || maxResults == 0)
+            return results;
+        const ipc::Exchange exchange = ipc::Query(text, maxResults, options.timeoutMs);
+        if (!exchange.ok)
+            return results;
+        results.reserve(std::min(exchange.paths.size(), maxResults));
+        for (const std::wstring& path : exchange.paths) {
+            if (results.size() >= maxResults)
+                break;
+            if (path.empty())
+                continue;
+            filesearch::Result result;
+            result.path = path;
+            WIN32_FILE_ATTRIBUTE_DATA data{};
+            if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+                result.folder = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                result.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+                result.modified = data.ftLastWriteTime;
+            }
+            results.push_back(std::move(result));
+        }
+        return results;
+    }
+
+    void Run()
+    {
+        for (;;) {
+            Request request;
+            {
+                std::unique_lock lock(mutex);
+                wake.wait(lock, [&] { return stop || !pending.empty(); });
+                if (stop)
+                    return;
+                request = std::move(pending.front());
+                pending.pop_front();
+            }
+            std::vector<filesearch::Result> results = QueryEverything(request.text, request.maxResults);
+            {
+                std::lock_guard lock(mutex);
+                ready[request.id] = std::move(results);
+            }
+            if (notify)
+                PostMessageW(notify, message, WPARAM(request.id), 0);
+        }
+    }
+};
+
+Search::Search(HWND notify, UINT message, Options options) : impl_(std::make_unique<Impl>(notify, message, std::move(options))) {}
+
+Search::~Search() = default;
+
+bool Search::Available() const { return ipc::EndpointPresent(); }
+
+uint32_t Search::Query(const std::wstring& text, size_t maxResults)
+{
+    std::lock_guard lock(impl_->mutex);
+    const uint32_t id = impl_->nextId++;
+    impl_->pending.push_back({id, text, maxResults});
+    impl_->wake.notify_one();
+    return id;
+}
+
+bool Search::Take(uint32_t requestId, std::vector<filesearch::Result>& out, uint64_t* totalMatchesOut)
+{
+    std::lock_guard lock(impl_->mutex);
+    const auto it = impl_->ready.find(requestId);
+    if (it == impl_->ready.end())
+        return false;
+    out = std::move(it->second);
+    impl_->ready.erase(it);
+    if (totalMatchesOut)
+        *totalMatchesOut = out.size();
+    return true;
+}
+
+} // namespace atrium::everything
