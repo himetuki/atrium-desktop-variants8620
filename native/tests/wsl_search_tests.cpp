@@ -129,4 +129,20 @@ TEST(WslSearchTest, DisabledServiceAndUserFoldersStillCompleteWslRequests)
     DestroyWindow(notify);
 }
 
+TEST(WslSearchTest, MergesWslMatchesIntoEverythingResultsWithoutDuplicates)
+{
+    const std::wstring wslReport = LR"(\\wsl.localhost\Ubuntu\home\bob\report.txt)";
+    std::vector<Result> local{{LR"(C:\Notes\report.txt)"}, {wslReport}, {LR"(C:\Notes\other.txt)"}};
+    std::vector<Result> linuxItems{{wslReport}, {LR"(\\wsl.localhost\Ubuntu\home\bob\report-final.txt)"}};
+    wsl::MergeResults(local, std::move(linuxItems), L"report", 10, false);
+    ASSERT_EQ(local.size(), 4u);
+    EXPECT_EQ(std::ranges::count_if(local, [&](const Result& r) { return r.path == wslReport; }), 1);
+    EXPECT_TRUE(std::ranges::any_of(local, [](const Result& r) { return r.path.ends_with(L"report-final.txt"); }));
+
+    std::vector<Result> limited{{LR"(C:\Notes\report.txt)"}};
+    wsl::MergeResults(limited, std::vector<Result>{{wslReport}}, L"report", 1, false);
+    ASSERT_EQ(limited.size(), 1u);
+    EXPECT_EQ(limited[0].path, LR"(C:\Notes\report.txt)");
+}
+
 } // namespace

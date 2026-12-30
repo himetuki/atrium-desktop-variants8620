@@ -344,6 +344,73 @@ TEST(FileSearchClientTest, NoteOpenedBoostsServiceResultsOverIsolatedPipe)
     std::filesystem::remove_all(cacheDir, ec);
 }
 
+TEST(FileSearchClientTest, ServiceResultsDoNotDependOnUserFolderFallback)
+{
+    constexpr uint64_t kRoot = 5;
+    wchar_t tempBuf[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempBuf);
+    const std::filesystem::path cacheDir =
+        std::filesystem::path(tempBuf) / (L"atrium-fs-service-only-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    std::filesystem::create_directories(cacheDir);
+
+    atrium::index::VolumeStore store(L"D:", kRoot, 1);
+    store.Upsert(10, kRoot, L"OnlyService", atrium::index::kFlagFolder);
+    store.Upsert(11, 10, L"serviceonly.txt", atrium::index::kFlagHasMetadata, 100, 133800000000000000ULL);
+    atrium::index::FrecencyManager frecency(cacheDir.wstring());
+    const std::wstring pipeName =
+        L"\\\\.\\pipe\\AtriumFileSearchServiceOnly." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
+
+    atrium::index::PipeServerConfig cfg;
+    cfg.pipeName = pipeName;
+    cfg.useProductionSecurity = false;
+    cfg.workerCount = 1;
+    cfg.onStatus = [&store]() {
+        return atrium::index::StatusReplyMsg{atrium::index::IndexerState::Ready, 1, store.Size(), 0, atrium::index::kProtocolVersion,
+                                             atrium::index::kIndexerBuild};
+    };
+    cfg.onQuery = [&store, &frecency](const atrium::index::QueryRequestMsg& req, const atrium::index::QueryContext& ctx) {
+        atrium::index::QueryContext qctx = ctx;
+        qctx.frecency = frecency.SnapshotForSid(ctx.clientSid);
+        const atrium::index::SearchResult sr = atrium::index::ExecuteQuery(store, req.text, qctx);
+        atrium::index::QueryReplyMsg reply{req.requestId, sr.totalMatches, {}};
+        for (const atrium::index::SearchHit& h : sr.items)
+            reply.items.push_back(atrium::index::QueryReplyItem{h.folder ? atrium::index::kItemFlagFolder : 0u, h.size, h.lastWrite, h.path});
+        return reply;
+    };
+
+    atrium::index::PipeServer server(std::move(cfg));
+    ASSERT_TRUE(server.Start());
+
+    const MessageWindow win;
+    ASSERT_NE(win.hwnd, nullptr);
+    Options opts;
+    opts.pipeName = pipeName;
+    opts.requireSystemServer = false;
+    opts.disableService = false;
+    opts.fallbackUserFolders = false;
+    FileSearch search(win.hwnd, kSearchReadyMsg, std::move(opts));
+    search.Start();
+
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    while (GetTickCount64() < deadline && search.GetStatus().source != Source::Service)
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
+    ASSERT_EQ(search.GetStatus().source, Source::Service);
+
+    const uint32_t qid = search.Query(L"serviceonly", 10);
+    ASSERT_TRUE(WaitForSearchMessage(win.hwnd, qid, 5000));
+    std::vector<Result> hits;
+    uint64_t total = 0;
+    ASSERT_TRUE(search.Take(qid, hits, &total));
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits[0].path, L"D:\\OnlyService\\serviceonly.txt");
+    EXPECT_GE(total, 1u);
+
+    search.Stop();
+    server.Stop();
+    std::error_code ec;
+    std::filesystem::remove_all(cacheDir, ec);
+}
+
 TEST(FileSearchClientTest, FallbackUserFoldersParityPinyinTypoFiltersDepthAndFrecency)
 {
     wchar_t tempBuf[MAX_PATH]{};

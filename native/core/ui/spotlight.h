@@ -74,7 +74,11 @@ public:
         std::wstring everythingPath;
         DWORD everythingTimeoutMs = 5000;
         bool fallbackUserFolders = true;
-        bool operator==(const SearchOptions&) const = default;
+        bool operator==(const SearchOptions& other) const
+        {
+            return everything == other.everything && indexer == other.indexer && everythingTimeoutMs == other.everythingTimeoutMs &&
+                   fallbackUserFolders == other.fallbackUserFolders;
+        }
     };
     void SetSearchOptions(const SearchOptions& options);
     void SetIncludeWsl(bool on);
@@ -105,7 +109,8 @@ private:
     static constexpr UINT_PTR kCaretTimer = 0x5350, kQueryTimer = 0x5351, kCloseTimer = 0x5352, kScrollFadeTimer = 0x5353;
     static constexpr UINT kOutsideClickMsg = WM_APP + 0x53; // a button pressed anywhere (KeyboardHook's mouse watcher)
     static constexpr UINT kIconMsg = WM_APP + 0x54;         // wake when iconResults_ is non-empty
-    static constexpr UINT kFilesMsg = WM_APP + 0x55;        // wParam: a file search's id (FileSearch)
+    static constexpr UINT kFilesMsg = WM_APP + 0x55;        // wParam: a Windows FileSearch or Everything id
+    static constexpr UINT kWslFilesMsg = WM_APP + 0x56;     // wParam: a WSL-only FileSearch id
 
     struct IconJob {
         std::wstring path;
@@ -141,6 +146,8 @@ private:
     spotlight::Context SearchContext(std::wstring_view query, Scope scope, Source source) const;
     void ResultsChanged(bool noteScroll = false);
     void EnsureFileSearch();
+    void EnsureWslSearch();
+    void ClearFileQueries();
     void AskFiles();
     bool FilterShown() const;
     void SetScope(Scope scope);   // that one, or all again when it already is
@@ -151,6 +158,9 @@ private:
     void PaintScopes(Canvas& c, const Theme& t);
     void PaintSources(Canvas& c, const Theme& t);
     void OnFiles(uint32_t id);
+    void OnWslFiles(uint32_t id);
+    void PublishFiles(std::vector<filesearch::Result> found, uint64_t totalMatches);
+    void TryPublishMixedFiles();
     void ToggleSection(uint8_t section);
     int HeaderActionAt(POINT pt) const;
     void Select(int row); // a result's row (headers skipped), kept in view
@@ -183,11 +193,21 @@ private:
     float radius_ = 24, w_ = 0, maxH_ = 0, maxListH_ = 600;
     float shownH_ = 0;      // the glass's height, following TargetHeight
     double lastPaint_ = 0;
-    std::unique_ptr<filesearch::FileSearch> fileSearch_; // started at the first opening
+    std::unique_ptr<filesearch::FileSearch> fileSearch_; // Windows backend, created on demand
     std::unique_ptr<everything::Search> everythingSearch_;
+    std::unique_ptr<filesearch::FileSearch> wslSearch_; // WSL only: no service, no user-folder scan
     SearchOptions searchOptions_{};
     uint32_t fileQuery_ = 0;                             // the search whose answer is wanted
     bool fileQueryEverything_ = false;
+    uint32_t wslQuery_ = 0;
+    bool wslStandalone_ = false;
+    bool mixedWsl_ = false;
+    bool waitingWsl_ = false;
+    bool haveEverything_ = false;
+    std::vector<filesearch::Result> everythingPending_;
+    uint64_t everythingPendingTotal_ = 0;
+    std::vector<filesearch::Result> wslPending_;
+    uint64_t wslPendingTotal_ = 0;
     bool includeWsl_ = true, wslInstalled_ = false;
     bool closing_ = false;
     ULONGLONG lastClosed_ = 0;

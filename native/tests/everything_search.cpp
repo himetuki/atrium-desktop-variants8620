@@ -443,6 +443,18 @@ TEST(EverythingIpcSdk3Test, BuildSearchRequestEncodesLongVlqAndEmptyText)
     EXPECT_EQ(emptyLength, 0u);
 }
 
+TEST(EverythingIpcSdk3Test, DecodesVlqLengthBoundaries)
+{
+    for (const size_t length : {size_t{254}, size_t{255}, size_t{65534}, size_t{65535}, size_t{65789}, size_t{65790}, size_t{65791}, size_t{131325}}) {
+        const std::wstring path(length, L'a');
+        const Bytes payload = MakeSdk3SearchResponse({path});
+        std::vector<std::wstring> paths;
+        ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), paths)) << "length=" << length;
+        ASSERT_EQ(paths.size(), 1u) << "length=" << length;
+        EXPECT_EQ(paths[0].size(), length);
+    }
+}
+
 TEST(EverythingIpcSdk3Test, ParsesSearchResponseFullPathNamePathAndErrors)
 {
     const std::wstring longPath = L"C:\\" + std::wstring(280, L'x') + L".txt";
@@ -1190,7 +1202,9 @@ TEST(EverythingSearchLiveTest, PublicSearchCompletesWhenEverythingIsRunning)
         EXPECT_TRUE(got);
         std::vector<atrium::filesearch::Result> results;
         std::uint64_t total = 0;
-        EXPECT_TRUE(search.Take(id, results, &total));
+        bool ok = false;
+        EXPECT_TRUE(search.Take(id, results, &total, &ok));
+        EXPECT_TRUE(ok) << "Everything must answer, not merely time out and still produce a ready outcome";
         EXPECT_GE(total, static_cast<std::uint64_t>(results.size()));
         for (const auto& result : results)
             EXPECT_FALSE(result.path.empty());

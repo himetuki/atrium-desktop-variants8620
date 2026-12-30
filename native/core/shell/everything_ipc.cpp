@@ -229,9 +229,6 @@ public:
         std::uint32_t dword = 0;
         if (!U32(dword))
             return false;
-        if (total > std::numeric_limits<size_t>::max() - 0xffffu)
-            return false;
-        total += 0xffffu;
         if (dword < 0xffffffffu) {
             if (total > std::numeric_limits<size_t>::max() - static_cast<size_t>(dword))
                 return false;

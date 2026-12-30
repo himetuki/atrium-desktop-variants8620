@@ -765,7 +765,8 @@ struct FileSearch::Impl {
             std::vector<Result> results;
             uint64_t totalMatches = 0;
             if (!req.text.empty() && !IsWslQuery(req.text)) {
-                if (options.fallbackUserFolders && (!UseService() || !QueryService(req, results, totalMatches)))
+                const bool served = !options.disableService && QueryService(req, results, totalMatches);
+                if (!served && options.fallbackUserFolders)
                     QueryFallback(req, results, totalMatches);
             }
 
