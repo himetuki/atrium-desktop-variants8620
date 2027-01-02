@@ -11,6 +11,11 @@
 
 namespace atrium::filesearch {
 
+// Process-wide nonzero request IDs. Every FileSearch and Everything Search instance draws from
+// the same sequence, so a queued notification from a retired backend can never share an ID with
+// a request on its replacement.
+uint32_t NextSearchRequestId();
+
 struct Result {
     std::wstring path;
     bool folder = false;

@@ -265,7 +265,6 @@ struct FileSearch::Impl {
     std::mutex queryMutex;
     std::condition_variable queryCv;
     bool queryStop = false;
-    std::atomic<uint32_t> nextRequestId{0};
     std::atomic<uint32_t> latestRequestId{0};
     std::optional<PendingQuery> pendingQuery;
     std::optional<PendingQuery> waitingForWsl;
@@ -903,6 +902,16 @@ FileSearch::FileSearch(HWND notify, UINT message, Options options) : impl_(std::
 
 FileSearch::~FileSearch() { Stop(); }
 
+uint32_t NextSearchRequestId()
+{
+    static std::atomic<uint32_t> next{0};
+    for (;;) {
+        const uint32_t id = next.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (id != 0)
+            return id;
+    }
+}
+
 void FileSearch::Start()
 {
     std::lock_guard lock(impl_->lifecycleMutex);
@@ -993,7 +1002,7 @@ uint32_t FileSearch::Query(std::wstring text, size_t maxResults, bool sortNewest
     constexpr ULONGLONG kWslCacheMs = 30000;
     const bool onlyWsl = IsWslQuery(text);
     const bool wantWsl = !text.empty() && includeWsl;
-    const uint32_t id = impl_->nextRequestId.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const uint32_t id = NextSearchRequestId();
     impl_->latestRequestId.store(id, std::memory_order_release);
     {
         std::lock_guard lock(impl_->queryMutex);

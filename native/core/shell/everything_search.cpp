@@ -34,7 +34,6 @@ struct Search::Impl {
     std::deque<Request> pending;
     std::map<uint32_t, Outcome> ready;
     bool stop = false;
-    uint32_t nextId = 1;
     uint32_t latestId = 0;
     std::shared_ptr<std::atomic<bool>> activeCancel; // guarded by mutex; signals the in-flight query
     std::thread worker;
@@ -81,26 +80,15 @@ struct Search::Impl {
         if (!exchange.ok)
             return outcome;
         outcome.totalMatches = exchange.totalMatches;
-        outcome.results.reserve(std::min(exchange.paths.size(), maxResults));
-        for (const std::wstring& path : exchange.paths) {
+        outcome.results.reserve(std::min(exchange.items.size(), maxResults));
+        for (const ipc::Item& item : exchange.items) {
             if (outcome.results.size() >= maxResults)
                 break;
             if (cancelled.load(std::memory_order_relaxed))
                 return Outcome{};
-            if (path.empty())
+            if (item.path.empty())
                 continue;
-            filesearch::Result result;
-            result.path = path;
-            WIN32_FILE_ATTRIBUTE_DATA data{};
-            const BOOL found = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data);
-            if (cancelled.load(std::memory_order_relaxed))
-                return Outcome{}; // an offline path may have blocked this read; discard it when invalidated
-            if (found) {
-                result.folder = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                result.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-                result.modified = data.ftLastWriteTime;
-            }
-            outcome.results.push_back(std::move(result));
+            outcome.results.push_back({item.path, item.folder, item.size, item.modified});
         }
         outcome.totalMatches = std::max(outcome.totalMatches, static_cast<uint64_t>(outcome.results.size()));
         return outcome;
@@ -150,7 +138,7 @@ void Search::Stop() { impl_->RequestStop(); }
 uint32_t Search::Query(const std::wstring& text, size_t maxResults)
 {
     std::lock_guard lock(impl_->mutex);
-    const uint32_t id = impl_->nextId++;
+    const uint32_t id = filesearch::NextSearchRequestId();
     impl_->latestId = id;
     if (impl_->activeCancel)
         impl_->activeCancel->store(true, std::memory_order_relaxed); // abandon the stale in-flight query

@@ -178,22 +178,26 @@ void AppendPString(Bytes& out, const std::string& text)
     out.insert(out.end(), text.begin(), text.end());
 }
 
-Bytes MakeList2FullPath(const std::vector<std::wstring>& paths)
+Bytes MakeList2FullPath(const std::vector<std::wstring>& paths, std::uint32_t itemFlags = 0, std::uint64_t size = 4096,
+                        std::uint64_t modified = 0x0102030405060708ull, std::uint32_t attributes = FILE_ATTRIBUTE_NORMAL)
 {
     const size_t count = paths.size();
     Bytes out;
     AppendU32(out, static_cast<std::uint32_t>(count)); // totitems
     AppendU32(out, static_cast<std::uint32_t>(count)); // numitems
     AppendU32(out, 0);                                 // offset
-    AppendU32(out, sdk2::kRequestFullPathAndName);
+    AppendU32(out, sdk2::kRequestFullPathAndName | sdk2::kRequestSize | sdk2::kRequestDateModified | sdk2::kRequestAttributes);
     AppendU32(out, sdk2::kSortNameAscending);
     const size_t itemsStart = out.size();
     out.resize(out.size() + count * 8, 0);
     for (size_t i = 0; i < count; ++i) {
         const size_t dataOffset = out.size();
-        WriteU32(out, itemsStart + i * 8, 1); // flag: folder (parsing must ignore it)
+        WriteU32(out, itemsStart + i * 8, itemFlags);
         WriteU32(out, itemsStart + i * 8 + 4, static_cast<std::uint32_t>(dataOffset));
         AppendWideField(out, paths[i]);
+        AppendU64(out, size);
+        AppendU64(out, modified);
+        AppendU32(out, attributes);
     }
     return out;
 }
@@ -232,7 +236,7 @@ Bytes MakeList2NoPathFlag()
     return out;
 }
 
-Bytes MakeLegacyList(const std::vector<std::pair<std::wstring, std::wstring>>& items)
+Bytes MakeLegacyList(const std::vector<std::pair<std::wstring, std::wstring>>& items, std::uint32_t itemFlags = 0)
 {
     // Each item is {path, name}.
     const size_t count = items.size();
@@ -251,7 +255,7 @@ Bytes MakeLegacyList(const std::vector<std::pair<std::wstring, std::wstring>>& i
         AppendWideZ(out, items[i].second);
         const size_t pathOffset = out.size();
         AppendWideZ(out, items[i].first);
-        WriteU32(out, itemsStart + i * 12, 1);
+        WriteU32(out, itemsStart + i * 12, itemFlags);
         WriteU32(out, itemsStart + i * 12 + 4, static_cast<std::uint32_t>(filenameOffset));
         WriteU32(out, itemsStart + i * 12 + 8, static_cast<std::uint32_t>(pathOffset));
     }
@@ -311,6 +315,37 @@ Bytes MakeSdk3NamePathResponse(const std::vector<std::pair<std::wstring, std::ws
     return out;
 }
 
+Bytes MakeSdk3MetadataResponse(const std::wstring& path, std::uint64_t size, FILETIME modified, std::uint32_t attributes, std::uint8_t itemFlags = 0)
+{
+    Bytes out;
+    const DWORD flags = sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0;
+    AppendU32(out, flags);
+    AppendSizeT(out, 0);
+    AppendSizeT(out, 1);
+    AppendSizeT(out, 0);
+    AppendSizeT(out, 1);
+    AppendVlq(out, 0); // sort count
+    AppendVlq(out, 4); // property count
+    AppendU32(out, 240u); // EVERYTHING3_PROPERTY_ID_FULL_PATH
+    AppendU32(out, 0);
+    AppendU8(out, 15); // PSTRING_FILE_OR_FOLDER_REFERENCE
+    AppendU32(out, 2u); // EVERYTHING3_PROPERTY_ID_SIZE
+    AppendU32(out, 0);
+    AppendU8(out, 5); // UINT64
+    AppendU32(out, 5u); // EVERYTHING3_PROPERTY_ID_DATE_MODIFIED
+    AppendU32(out, 0);
+    AppendU8(out, 5); // UINT64
+    AppendU32(out, 8u); // EVERYTHING3_PROPERTY_ID_ATTRIBUTES
+    AppendU32(out, 0);
+    AppendU8(out, 3); // DWORD
+    AppendU8(out, itemFlags);
+    AppendPString(out, Utf8(path));
+    AppendU64(out, size);
+    AppendU64(out, (static_cast<std::uint64_t>(modified.dwHighDateTime) << 32) | modified.dwLowDateTime);
+    AppendU32(out, attributes);
+    return out;
+}
+
 TEST(EverythingIpcSdk2Test, BuildsQuery2WAndLegacyQueryW)
 {
     const std::wstring text = L"notepad \u9884\u7b97";
@@ -321,7 +356,7 @@ TEST(EverythingIpcSdk2Test, BuildsQuery2WAndLegacyQueryW)
     EXPECT_EQ(GetU32(query2, 8), 0u);
     EXPECT_EQ(GetU32(query2, 12), 0u);
     EXPECT_EQ(GetU32(query2, 16), 25u);
-    EXPECT_EQ(GetU32(query2, 20), sdk2::kRequestFullPathAndName);
+    EXPECT_EQ(GetU32(query2, 20), 0x154u); // FULL_PATH_AND_NAME | SIZE | DATE_MODIFIED | ATTRIBUTES
     EXPECT_EQ(GetU32(query2, 24), sdk2::kSortNameAscending);
     for (size_t i = 0; i < text.size(); ++i)
         EXPECT_EQ(GetU16(query2.data() + 28 + i * 2), static_cast<std::uint16_t>(text[i]));
@@ -342,50 +377,68 @@ TEST(EverythingIpcSdk2Test, ParsesQuery2FullPathsNamePathAndTruncation)
     const std::wstring first = L"C:\\Users\\\u7528\u6237\\\u9884\u7b97.xlsx";
     const std::wstring second = L"D:\\docs";
     const Bytes full = MakeList2FullPath({first, second});
-    std::vector<std::wstring> paths;
+    std::vector<atrium::everything::ipc::Item> items;
     std::uint64_t total = 0;
-    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 10, paths, &total));
+    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 10, items, &total));
     EXPECT_EQ(total, 2u);
-    ASSERT_EQ(paths.size(), 2u);
-    EXPECT_EQ(paths[0], first);
-    EXPECT_EQ(paths[1], second);
+    ASSERT_EQ(items.size(), 2u);
+    EXPECT_EQ(items[0].path, first);
+    EXPECT_EQ(items[1].path, second);
+    EXPECT_FALSE(items[0].folder);
+    EXPECT_EQ(items[0].size, 4096u);
+    EXPECT_EQ(items[0].modified.dwLowDateTime, 0x05060708u);
+    EXPECT_EQ(items[0].modified.dwHighDateTime, 0x01020304u);
 
-    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 1, paths, &total));
-    ASSERT_EQ(paths.size(), 1u);
-    EXPECT_EQ(paths[0], first);
+    ASSERT_TRUE(sdk2::ParseList2W(full.data(), full.size(), 1, items, &total));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(items[0].path, first);
     EXPECT_EQ(total, 2u); // the page is smaller, the total still counts every match
 
-    EXPECT_FALSE(sdk2::ParseList2W(full.data(), full.size() - 2, 10, paths));
-    EXPECT_TRUE(paths.empty());
+    EXPECT_FALSE(sdk2::ParseList2W(full.data(), full.size() - 2, 10, items));
+    EXPECT_TRUE(items.empty());
 
     const Bytes namePath = MakeList2NamePath({{L"report.txt", L"C:\\Work"}});
-    ASSERT_TRUE(sdk2::ParseList2W(namePath.data(), namePath.size(), 10, paths));
-    ASSERT_EQ(paths.size(), 1u);
-    EXPECT_EQ(paths[0], L"C:\\Work\\report.txt");
+    ASSERT_TRUE(sdk2::ParseList2W(namePath.data(), namePath.size(), 10, items));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(items[0].path, L"C:\\Work\\report.txt");
+
+    const Bytes folder = MakeList2FullPath({L"D:\\docs"}, 1);
+    ASSERT_TRUE(sdk2::ParseList2W(folder.data(), folder.size(), 10, items));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_TRUE(items[0].folder);
+    const Bytes folderByAttributes = MakeList2FullPath({L"E:\\attr-dir"}, 0, 0, 0, FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE);
+    ASSERT_TRUE(sdk2::ParseList2W(folderByAttributes.data(), folderByAttributes.size(), 10, items));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_TRUE(items[0].folder) << "Query2 attributes must identify a directory even when the item header flags do not";
 
     const Bytes noPath = MakeList2NoPathFlag();
-    EXPECT_FALSE(sdk2::ParseList2W(noPath.data(), noPath.size(), 10, paths));
+    EXPECT_FALSE(sdk2::ParseList2W(noPath.data(), noPath.size(), 10, items));
 
     Bytes shortHeader(10, 0);
-    EXPECT_FALSE(sdk2::ParseList2W(shortHeader.data(), shortHeader.size(), 10, paths));
+    EXPECT_FALSE(sdk2::ParseList2W(shortHeader.data(), shortHeader.size(), 10, items));
 }
 
 TEST(EverythingIpcSdk2Test, ParsesLegacyListWithPathAndName)
 {
     const Bytes data = MakeLegacyList({{L"C:\\Users", L"docs"}, {L"ftp://host", L"file.txt"}});
-    std::vector<std::wstring> paths;
+    std::vector<atrium::everything::ipc::Item> items;
     std::uint64_t total = 0;
-    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 10, paths, &total));
+    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 10, items, &total));
     EXPECT_EQ(total, 2u);
-    ASSERT_EQ(paths.size(), 2u);
-    EXPECT_EQ(paths[0], L"C:\\Users\\docs");
-    EXPECT_EQ(paths[1], L"ftp://host/file.txt");
+    ASSERT_EQ(items.size(), 2u);
+    EXPECT_EQ(items[0].path, L"C:\\Users\\docs");
+    EXPECT_EQ(items[1].path, L"ftp://host/file.txt");
+    EXPECT_FALSE(items[0].folder);
 
-    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 1, paths, &total));
-    ASSERT_EQ(paths.size(), 1u);
-    EXPECT_EQ(paths[0], L"C:\\Users\\docs");
+    ASSERT_TRUE(sdk2::ParseLegacyListW(data.data(), data.size(), 1, items, &total));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(items[0].path, L"C:\\Users\\docs");
     EXPECT_EQ(total, 2u);
-    EXPECT_FALSE(sdk2::ParseLegacyListW(data.data(), data.size() - 1, 10, paths, &total));
+    const Bytes folder = MakeLegacyList({{L"C:\\Users", L"docs"}}, 1);
+    ASSERT_TRUE(sdk2::ParseLegacyListW(folder.data(), folder.size(), 10, items, &total));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_TRUE(items[0].folder);
+    EXPECT_FALSE(sdk2::ParseLegacyListW(data.data(), data.size() - 1, 10, items, &total));
     EXPECT_EQ(total, 0u);
 }
 
@@ -416,8 +469,17 @@ TEST(EverythingIpcSdk3Test, BuildsSearchRequestPayload)
     pos += 8;
     size_t propertyCount = 0;
     ASSERT_TRUE(ReadVlq(payload, pos, propertyCount));
-    EXPECT_EQ(propertyCount, 1u);
-    EXPECT_EQ(GetU32(payload, pos), sdk3::kPropertyIdFullPath);
+    ASSERT_EQ(propertyCount, 4u);
+    EXPECT_EQ(GetU32(payload, pos), 240u); // EVERYTHING3_PROPERTY_ID_FULL_PATH
+    EXPECT_EQ(GetU32(payload, pos + 4), 0u);
+    pos += 8;
+    EXPECT_EQ(GetU32(payload, pos), 2u); // EVERYTHING3_PROPERTY_ID_SIZE
+    EXPECT_EQ(GetU32(payload, pos + 4), 0u);
+    pos += 8;
+    EXPECT_EQ(GetU32(payload, pos), 5u); // EVERYTHING3_PROPERTY_ID_DATE_MODIFIED
+    EXPECT_EQ(GetU32(payload, pos + 4), 0u);
+    pos += 8;
+    EXPECT_EQ(GetU32(payload, pos), 8u); // EVERYTHING3_PROPERTY_ID_ATTRIBUTES
     EXPECT_EQ(GetU32(payload, pos + 4), 0u);
     pos += 8;
     EXPECT_EQ(pos, payload.size());
@@ -450,10 +512,10 @@ TEST(EverythingIpcSdk3Test, DecodesVlqLengthBoundaries)
     for (const size_t length : {size_t{254}, size_t{255}, size_t{65534}, size_t{65535}, size_t{65789}, size_t{65790}, size_t{65791}, size_t{131325}}) {
         const std::wstring path(length, L'a');
         const Bytes payload = MakeSdk3SearchResponse({path});
-        std::vector<std::wstring> paths;
-        ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), paths)) << "length=" << length;
-        ASSERT_EQ(paths.size(), 1u) << "length=" << length;
-        EXPECT_EQ(paths[0].size(), length);
+        std::vector<atrium::everything::ipc::Item> items;
+        ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), items)) << "length=" << length;
+        ASSERT_EQ(items.size(), 1u) << "length=" << length;
+        EXPECT_EQ(items[0].path.size(), length);
     }
 }
 
@@ -462,28 +524,29 @@ TEST(EverythingIpcSdk3Test, ParsesSearchResponseFullPathNamePathAndErrors)
     const std::wstring longPath = L"C:\\" + std::wstring(280, L'x') + L".txt";
     const std::wstring unicodePath = L"D:\\\u7528\u6237\\\u9884\u7b97.xlsx";
     const Bytes payload = MakeSdk3SearchResponse({longPath, unicodePath});
-    std::vector<std::wstring> paths;
+    std::vector<atrium::everything::ipc::Item> items;
     std::uint64_t total = 0;
-    ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), paths, &total));
+    ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), items, &total));
     EXPECT_EQ(total, 2u);
-    ASSERT_EQ(paths.size(), 2u);
-    EXPECT_EQ(paths[0], longPath);
-    EXPECT_EQ(paths[1], unicodePath);
+    ASSERT_EQ(items.size(), 2u);
+    EXPECT_EQ(items[0].path, longPath);
+    EXPECT_EQ(items[1].path, unicodePath);
+    EXPECT_FALSE(items[0].folder);
 
     const Bytes paged = MakeSdk3SearchResponse({longPath}, 3, 297);
-    ASSERT_TRUE(sdk3::ParseSearchResponse(paged.data(), paged.size(), paths, &total));
-    ASSERT_EQ(paths.size(), 1u);
+    ASSERT_TRUE(sdk3::ParseSearchResponse(paged.data(), paged.size(), items, &total));
+    ASSERT_EQ(items.size(), 1u);
     EXPECT_EQ(total, 300u);
 
     const Bytes named = MakeSdk3NamePathResponse({{L"report.txt", L"C:\\Work"}, {L"dir", L"D:\\Data"}});
-    ASSERT_TRUE(sdk3::ParseSearchResponse(named.data(), named.size(), paths));
-    ASSERT_EQ(paths.size(), 2u);
-    EXPECT_EQ(paths[0], L"C:\\Work\\report.txt");
-    EXPECT_EQ(paths[1], L"D:\\Data\\dir");
+    ASSERT_TRUE(sdk3::ParseSearchResponse(named.data(), named.size(), items));
+    ASSERT_EQ(items.size(), 2u);
+    EXPECT_EQ(items[0].path, L"C:\\Work\\report.txt");
+    EXPECT_EQ(items[1].path, L"D:\\Data\\dir");
 
     const Bytes truncated(payload.begin(), payload.end() - 2);
-    EXPECT_FALSE(sdk3::ParseSearchResponse(truncated.data(), truncated.size(), paths));
-    EXPECT_TRUE(paths.empty());
+    EXPECT_FALSE(sdk3::ParseSearchResponse(truncated.data(), truncated.size(), items));
+    EXPECT_TRUE(items.empty());
 
     Bytes unsupported;
     AppendU32(unsupported, sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0);
@@ -497,7 +560,7 @@ TEST(EverythingIpcSdk3Test, ParsesSearchResponseFullPathNamePathAndErrors)
     AppendU32(unsupported, 0);
     AppendU8(unsupported, 21); // PROPVARIANT: not requested and not decoded here
     AppendU8(unsupported, 0);
-    EXPECT_FALSE(sdk3::ParseSearchResponse(unsupported.data(), unsupported.size(), paths));
+    EXPECT_FALSE(sdk3::ParseSearchResponse(unsupported.data(), unsupported.size(), items));
 
     Bytes empty;
     AppendU32(empty, sizeof(size_t) == 8 ? sdk3::kSearchFlag64Bit : 0);
@@ -507,8 +570,30 @@ TEST(EverythingIpcSdk3Test, ParsesSearchResponseFullPathNamePathAndErrors)
     AppendSizeT(empty, 0);
     AppendVlq(empty, 0);
     AppendVlq(empty, 0);
-    ASSERT_TRUE(sdk3::ParseSearchResponse(empty.data(), empty.size(), paths));
-    EXPECT_TRUE(paths.empty());
+    ASSERT_TRUE(sdk3::ParseSearchResponse(empty.data(), empty.size(), items));
+    EXPECT_TRUE(items.empty());
+}
+
+TEST(EverythingIpcSdk3Test, ParsesProtocolMetadataForOfflinePaths)
+{
+    FILETIME modified{0x11223344u, 0x55667788u};
+    const Bytes payload = MakeSdk3MetadataResponse(L"Z:\\Offline\\Folder", 1234567890123ull, modified, FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE);
+    std::vector<atrium::everything::ipc::Item> items;
+    ASSERT_TRUE(sdk3::ParseSearchResponse(payload.data(), payload.size(), items));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(items[0].path, L"Z:\\Offline\\Folder");
+    EXPECT_TRUE(items[0].folder);
+    EXPECT_EQ(items[0].size, 1234567890123ull);
+    EXPECT_EQ(items[0].modified.dwLowDateTime, modified.dwLowDateTime);
+    EXPECT_EQ(items[0].modified.dwHighDateTime, modified.dwHighDateTime);
+
+    // The item-flags byte is the SDK's authoritative folder indicator (Everything3_IsFolderResult);
+    // decoding must still work when ATTRIBUTES is absent or reports no directory bit.
+    const Bytes flagged = MakeSdk3MetadataResponse(L"Z:\\Offline\\FlaggedFolder", 42u, modified, FILE_ATTRIBUTE_NORMAL, 0x01u);
+    ASSERT_TRUE(sdk3::ParseSearchResponse(flagged.data(), flagged.size(), items));
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_TRUE(items[0].folder);
+    EXPECT_EQ(items[0].size, 42u);
 }
 
 // ---- Fake SDK 3 named-pipe server ----
@@ -854,15 +939,19 @@ private:
             // The next instance is already listening before the caller can submit its next query.
             HANDLE next = i + 1 < requests_.size() ? OpenInstance() : INVALID_HANDLE_VALUE;
             SetEvent(received_[i]);
-            if (WaitForSingleObject(release_[i], 5000) != WAIT_OBJECT_0 || !TestWriteFrame(pipe, io, sdk3::kResponseOk, response.data(), response.size())) {
+            if (WaitForSingleObject(release_[i], 5000) != WAIT_OBJECT_0) {
                 if (next != INVALID_HANDLE_VALUE)
                     CloseHandle(next);
                 break;
             }
+            // A superseded query closes its pipe; keep the next instance available for the latest query.
+            const bool wrote = TestWriteFrame(pipe, io, sdk3::kResponseOk, response.data(), response.size());
             CloseHandle(pipe);
             pipe = next;
             if (pipe == INVALID_HANDLE_VALUE)
                 break;
+            if (!wrote)
+                continue;
         }
         if (pipe != INVALID_HANDLE_VALUE)
             CloseHandle(pipe);
@@ -920,7 +1009,9 @@ TEST(EverythingIpcTransportTest, UsesSdk3NamedPipeAndAssemblesFrames)
 
     EXPECT_TRUE(exchange.ok);
     EXPECT_TRUE(exchange.namedPipe);
-    EXPECT_EQ(exchange.paths, expectedPaths);
+    ASSERT_EQ(exchange.items.size(), expectedPaths.size());
+    for (size_t i = 0; i < expectedPaths.size(); ++i)
+        EXPECT_EQ(exchange.items[i].path, expectedPaths[i]);
     EXPECT_TRUE(served);
     EXPECT_EQ(requestCommand, sdk3::kCommandSearch);
     EXPECT_EQ(requestPayload, sdk3::BuildSearchRequest(L"notepad", expectedPaths.size()));
@@ -1071,9 +1162,13 @@ TEST(EverythingIpcTransportTest, StalledSdk3LeavesBudgetForSdk2)
     EXPECT_TRUE(connected.load());
     EXPECT_TRUE(exchange.ok);
     EXPECT_FALSE(exchange.namedPipe);
-    ASSERT_EQ(exchange.paths.size(), 2u);
-    EXPECT_EQ(exchange.paths[0], L"C:\\fake\\one.txt");
-    EXPECT_EQ(exchange.paths[1], L"D:\\fake\\two");
+    ASSERT_EQ(exchange.items.size(), 2u);
+    EXPECT_EQ(exchange.items[0].path, L"C:\\fake\\one.txt");
+    EXPECT_EQ(exchange.items[1].path, L"D:\\fake\\two");
+    EXPECT_FALSE(exchange.items[0].folder);
+    EXPECT_EQ(exchange.items[0].size, 4096u);
+    EXPECT_EQ(exchange.items[0].modified.dwLowDateTime, 0x05060708u);
+    EXPECT_EQ(exchange.items[0].modified.dwHighDateTime, 0x01020304u);
     EXPECT_EQ(fallback.state.requestData, sdk2::kCopyDataQuery2W);
 }
 
@@ -1108,16 +1203,16 @@ TEST(EverythingIpcTransportTest, FallsBackToSdk2WindowQuery2)
 
     EXPECT_TRUE(exchange.ok);
     EXPECT_FALSE(exchange.namedPipe);
-    ASSERT_EQ(exchange.paths.size(), 2u);
-    EXPECT_EQ(exchange.paths[0], L"C:\\fake\\one.txt");
-    EXPECT_EQ(exchange.paths[1], L"D:\\fake\\two");
+    ASSERT_EQ(exchange.items.size(), 2u);
+    EXPECT_EQ(exchange.items[0].path, L"C:\\fake\\one.txt");
+    EXPECT_EQ(exchange.items[1].path, L"D:\\fake\\two");
     EXPECT_EQ(server.state.requestData, sdk2::kCopyDataQuery2W);
     ASSERT_GE(server.state.request.size(), 36u);
     EXPECT_NE(GetU32(server.state.request, 0), 0u); // reply window
     EXPECT_EQ(GetU32(server.state.request, 4), sdk2::kReplyMessage);
     EXPECT_EQ(GetU32(server.state.request, 8), 0u); // search flags
     EXPECT_EQ(GetU32(server.state.request, 16), 2u); // max results
-    EXPECT_EQ(GetU32(server.state.request, 20), sdk2::kRequestFullPathAndName);
+    EXPECT_EQ(GetU32(server.state.request, 20), 0x154u); // FULL_PATH_AND_NAME | SIZE | DATE_MODIFIED | ATTRIBUTES
     EXPECT_EQ(GetU32(server.state.request, 24), sdk2::kSortNameAscending);
     EXPECT_EQ(GetU16(server.state.request.data() + 28), static_cast<std::uint16_t>(L'f'));
     EXPECT_EQ(GetU16(server.state.request.data() + 28 + 4 * 2), 0u);
@@ -1130,8 +1225,8 @@ TEST(EverythingIpcTransportTest, FallsBackToLegacyQueryForEverything140)
 
     EXPECT_TRUE(exchange.ok);
     EXPECT_FALSE(exchange.namedPipe);
-    ASSERT_EQ(exchange.paths.size(), 1u);
-    EXPECT_EQ(exchange.paths[0], L"C:\\Users\\docs");
+    ASSERT_EQ(exchange.items.size(), 1u);
+    EXPECT_EQ(exchange.items[0].path, L"C:\\Users\\docs");
     EXPECT_EQ(server.state.requestData, sdk2::kCopyDataQueryW);
     ASSERT_GE(server.state.request.size(), 20u);
     EXPECT_EQ(GetU32(server.state.request, 4), 1u); // distinct legacy reply id
@@ -1152,7 +1247,7 @@ TEST(EverythingIpcTransportTest, EmptyQueryOrZeroResults)
     missing.sdk3Pipes = {L"\\\\.\\pipe\\AtriumEverythingTest-Missing-" + std::to_wstring(GetCurrentProcessId())};
     const Exchange absent = Query(L"notepad", 5, 200, missing);
     EXPECT_FALSE(absent.ok);
-    EXPECT_TRUE(absent.paths.empty());
+    EXPECT_TRUE(absent.items.empty());
 }
 
 TEST(EverythingSearchTest, KeepsOnlyLatestQueryWhenEarlierRequestIsInFlight)
@@ -1281,6 +1376,39 @@ TEST(EverythingSearchTest, UsesSdk3NamedPipeWithoutSdk2Window)
     DestroyWindow(notify);
 }
 
+TEST(EverythingSearchTest, UsesProtocolMetadataWithoutFilesystemLookup)
+{
+    const std::wstring pipeName = UniquePipeName(L"AtriumEverythingMetadata");
+    const std::wstring missingPath = L"Z:\\AtriumMissing-" + std::to_wstring(GetCurrentProcessId()) + L"\\folder";
+    FILETIME modified{0x01020304u, 0x05060708u};
+    OneShotPipeServer server(pipeName, MakeSdk3MetadataResponse(missingPath, 9876543210ull, modified, FILE_ATTRIBUTE_DIRECTORY));
+    ASSERT_TRUE(server.Ok());
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x129;
+    {
+        atrium::everything::Options options;
+        options.timeoutMs = 2000;
+        options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+        options.target.sdk3Pipes = {pipeName};
+        atrium::everything::Search search(notify, kReadyMessage, options);
+        const std::uint32_t id = search.Query(L"metadata", 5);
+        ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, id));
+        std::vector<atrium::filesearch::Result> results;
+        std::uint64_t total = 0;
+        bool ok = false;
+        ASSERT_TRUE(search.Take(id, results, &total, &ok));
+        EXPECT_TRUE(ok);
+        ASSERT_EQ(results.size(), 1u);
+        EXPECT_EQ(results[0].path, missingPath);
+        EXPECT_TRUE(results[0].folder) << "directory state must come from Everything's attributes, not from a filesystem lookup";
+        EXPECT_EQ(results[0].size, 9876543210ull);
+        EXPECT_EQ(results[0].modified.dwLowDateTime, modified.dwLowDateTime);
+        EXPECT_EQ(results[0].modified.dwHighDateTime, modified.dwHighDateTime);
+    }
+    DestroyWindow(notify);
+}
+
 TEST(EverythingSearchTest, SupersedingStalledQueryCancelsItAndServesLatest)
 {
     const std::wstring pipeName = UniquePipeName(L"AtriumEverythingSupersede");
@@ -1343,6 +1471,94 @@ TEST(EverythingSearchTest, RetiringStalledSearchDoesNotBlockCaller)
         cleanup.reset(); // drains on the reaper: the cancelled pipe read must let the destructor finish promptly
         EXPECT_LT(GetTickCount64() - drainStart, 1000u) << "an invalidated query must abandon the stalled IPC instead of waiting for its timeout";
     }
+    DestroyWindow(notify);
+}
+
+TEST(EverythingSearchTest, RequestIdsAreUniqueAcrossBackendInstances)
+{
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x12A;
+    atrium::everything::Options options;
+    options.timeoutMs = 100;
+    options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+    options.target.sdk3Pipes = {L"\\\\.\\pipe\\AtriumEverythingTest-Missing-" + std::to_wstring(GetCurrentProcessId())};
+    {
+        atrium::everything::Search first(notify, kReadyMessage, options);
+        atrium::everything::Search second(notify, kReadyMessage, options);
+        const std::uint32_t firstId = first.Query(L"first", 5);
+        const std::uint32_t secondId = second.Query(L"second", 5);
+        EXPECT_NE(firstId, 0u);
+        EXPECT_NE(secondId, 0u);
+        EXPECT_NE(firstId, secondId) << "a retired backend's queued notification must never match a replacement backend";
+
+        atrium::filesearch::Options fileOptions;
+        fileOptions.disableService = true;
+        fileOptions.fallbackUserFolders = false;
+        atrium::filesearch::FileSearch files(notify, kReadyMessage, fileOptions);
+        files.Start();
+        const std::uint32_t fileId = files.Query(L"file", 5);
+        EXPECT_NE(fileId, 0u);
+        EXPECT_NE(fileId, firstId) << "FileSearch and Everything Search must share one request ID space";
+        EXPECT_NE(fileId, secondId);
+        files.Stop();
+    }
+    DestroyWindow(notify);
+}
+
+TEST(EverythingSearchTest, QueuedNotificationFromReplacedBackendCannotConsumeNewResult)
+{
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x12B;
+    const std::wstring oldPath = L"C:\\AtriumBackendTest\\old.txt";
+    const std::wstring newPath = L"C:\\AtriumBackendTest\\new.txt";
+    atrium::everything::Options options;
+    options.timeoutMs = 2000;
+    options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+
+    std::uint32_t oldId = 0;
+    {
+        const std::wstring oldPipe = UniquePipeName(L"AtriumEverythingQueuedOld");
+        options.target.sdk3Pipes = {oldPipe};
+        OneShotPipeServer oldServer(oldPipe, MakeSdk3SearchResponse({oldPath}));
+        ASSERT_TRUE(oldServer.Ok());
+        atrium::everything::Search oldSearch(notify, kReadyMessage, options);
+        oldId = oldSearch.Query(L"old", 5);
+        ASSERT_TRUE(oldServer.WaitRequest());
+        bool queued = false;
+        const ULONGLONG deadline = GetTickCount64() + 3000;
+        while (!queued && GetTickCount64() < deadline) {
+            MSG msg{};
+            if (PeekMessageW(&msg, notify, kReadyMessage, kReadyMessage, PM_NOREMOVE) && static_cast<std::uint32_t>(msg.wParam) == oldId)
+                queued = true;
+            else
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+        }
+        ASSERT_TRUE(queued) << "the retired backend's ready notification must still be sitting in the message queue";
+        oldSearch.Stop();
+    }
+
+    const std::wstring newPipe = UniquePipeName(L"AtriumEverythingQueuedNew");
+    options.target.sdk3Pipes = {newPipe};
+    OneShotPipeServer newServer(newPipe, MakeSdk3SearchResponse({newPath}));
+    ASSERT_TRUE(newServer.Ok());
+    atrium::everything::Search newSearch(notify, kReadyMessage, options);
+    const std::uint32_t newId = newSearch.Query(L"new", 5);
+    ASSERT_TRUE(newServer.WaitRequest());
+    EXPECT_NE(oldId, newId);
+    std::vector<std::uint32_t> seen;
+    ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, newId, &seen));
+    EXPECT_NE(std::find(seen.begin(), seen.end(), oldId), seen.end()) << "the stale ready message must have reached the queue first";
+
+    std::vector<atrium::filesearch::Result> results;
+    std::uint64_t total = 0;
+    bool ok = false;
+    EXPECT_FALSE(newSearch.Take(oldId, results, &total, &ok)) << "a stale notification must not consume the replacement backend's result";
+    ASSERT_TRUE(newSearch.Take(newId, results, &total, &ok));
+    EXPECT_TRUE(ok);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].path, newPath);
     DestroyWindow(notify);
 }
 
