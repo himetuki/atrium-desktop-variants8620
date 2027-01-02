@@ -3,6 +3,7 @@
 // when Everything is running on this machine.
 #include "shell/everything_ipc.h"
 #include "shell/everything_search.h"
+#include "shell/async_cleanup.h"
 
 #include <gtest/gtest.h>
 
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -683,6 +685,85 @@ bool WaitForSearchMessage(UINT message, uint32_t expectedId, std::vector<uint32_
     }
 }
 
+// One named-pipe server instance. A nonempty response answers the first SDK 3 request; an
+// empty response holds the connection open without answering until the server is destroyed.
+class OneShotPipeServer {
+public:
+    OneShotPipeServer(std::wstring name, Bytes response = {}) : name_(std::move(name)), response_(std::move(response))
+    {
+        seen_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        release_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        pipe_ = CreateNamedPipeW(name_.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                                 PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, nullptr);
+        if (pipe_ != INVALID_HANDLE_VALUE && seen_ && release_)
+            thread_ = std::thread([this] { Serve(); });
+    }
+
+    ~OneShotPipeServer()
+    {
+        if (release_)
+            SetEvent(release_);
+        if (thread_.joinable())
+            thread_.join();
+        if (pipe_ != INVALID_HANDLE_VALUE)
+            CloseHandle(pipe_);
+        if (seen_)
+            CloseHandle(seen_);
+        if (release_)
+            CloseHandle(release_);
+    }
+
+    OneShotPipeServer(const OneShotPipeServer&) = delete;
+    OneShotPipeServer& operator=(const OneShotPipeServer&) = delete;
+
+    bool Ok() const { return thread_.joinable(); }
+    bool WaitRequest(DWORD timeoutMs = 2000) const { return seen_ && WaitForSingleObject(seen_, timeoutMs) == WAIT_OBJECT_0; }
+    const Bytes& Request() const { return request_; }
+
+private:
+    void Serve()
+    {
+        HANDLE io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!io)
+            return;
+        if (TestConnectNamedPipe(pipe_, io)) {
+            std::uint8_t header[8]{};
+            if (TestReadExact(pipe_, io, header, sizeof(header))) {
+                const DWORD command = GetU32(header);
+                const DWORD size = GetU32(header + 4);
+                if (size <= (1u << 20)) {
+                    Bytes request(size);
+                    if (TestReadExact(pipe_, io, request.data(), request.size())) {
+                        request_ = std::move(request);
+                        SetEvent(seen_);
+                        if (response_.empty()) {
+                            WaitForSingleObject(release_, 10000);
+                        } else if (command == sdk3::kCommandSearch) {
+                            TestWriteFrame(pipe_, io, sdk3::kResponseOk, response_.data(), response_.size());
+                        }
+                    }
+                }
+            }
+        }
+        CloseHandle(io);
+    }
+
+    std::wstring name_;
+    Bytes response_;
+    HANDLE seen_ = nullptr;
+    HANDLE release_ = nullptr;
+    HANDLE pipe_ = INVALID_HANDLE_VALUE;
+    std::thread thread_;
+    Bytes request_;
+};
+
+std::wstring UniquePipeName(const wchar_t* tag)
+{
+    static std::atomic<unsigned> nextId{0};
+    return std::wstring(L"\\\\.\\pipe\\") + tag + L"-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"-" +
+           std::to_wstring(nextId.fetch_add(1));
+}
+
 // A sequence of SDK 3 pipe instances that holds each response until the test releases it.
 class FakePipeSequence {
 public:
@@ -1170,6 +1251,101 @@ TEST(EverythingSearchTest, ReportsWhenTheEverythingQueryFailed)
     DestroyWindow(notify);
 }
 
+TEST(EverythingSearchTest, UsesSdk3NamedPipeWithoutSdk2Window)
+{
+    const std::wstring pipeName = UniquePipeName(L"AtriumEverythingPipeOnly");
+    OneShotPipeServer server(pipeName, MakeSdk3SearchResponse({L"C:\\fake\\pipe-only.txt"}, 0, 1));
+    ASSERT_TRUE(server.Ok());
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x126;
+    {
+        atrium::everything::Options options;
+        options.timeoutMs = 2000;
+        options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+        options.target.sdk3Pipes = {pipeName};
+        atrium::everything::Search search(notify, kReadyMessage, options);
+        const std::uint32_t id = search.Query(L"pipeonly", 5);
+        ASSERT_TRUE(server.WaitRequest());
+        EXPECT_EQ(server.Request(), sdk3::BuildSearchRequest(L"pipeonly", 5));
+        ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, id));
+        std::vector<atrium::filesearch::Result> results;
+        std::uint64_t total = 0;
+        bool ok = false;
+        ASSERT_TRUE(search.Take(id, results, &total, &ok));
+        EXPECT_TRUE(ok);
+        EXPECT_EQ(total, 1u);
+        ASSERT_EQ(results.size(), 1u);
+        EXPECT_EQ(results[0].path, L"C:\\fake\\pipe-only.txt");
+    }
+    DestroyWindow(notify);
+}
+
+TEST(EverythingSearchTest, SupersedingStalledQueryCancelsItAndServesLatest)
+{
+    const std::wstring pipeName = UniquePipeName(L"AtriumEverythingSupersede");
+    OneShotPipeServer stalled(pipeName);
+    ASSERT_TRUE(stalled.Ok());
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x127;
+    {
+        atrium::everything::Options options;
+        options.timeoutMs = 5000;
+        options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+        options.target.sdk3Pipes = {pipeName};
+        atrium::everything::Search search(notify, kReadyMessage, options);
+        const std::uint32_t first = search.Query(L"first", 5);
+        ASSERT_TRUE(stalled.WaitRequest());
+
+        OneShotPipeServer answering(pipeName, MakeSdk3SearchResponse({}, 0, 0));
+        ASSERT_TRUE(answering.Ok());
+        const std::uint32_t second = search.Query(L"second", 5);
+        ASSERT_TRUE(answering.WaitRequest(800)) << "the stalled SDK 3 request must be abandoned instead of waiting for its 5s timeout";
+        EXPECT_EQ(answering.Request(), sdk3::BuildSearchRequest(L"second", 5));
+        ASSERT_TRUE(WaitForSearchMessage(kReadyMessage, second));
+        std::vector<atrium::filesearch::Result> results;
+        std::uint64_t total = 99;
+        bool ok = false;
+        EXPECT_FALSE(search.Take(first, results, &total, &ok));
+        ASSERT_TRUE(search.Take(second, results, &total, &ok));
+        EXPECT_TRUE(ok);
+        EXPECT_EQ(total, 0u);
+    }
+    DestroyWindow(notify);
+}
+
+TEST(EverythingSearchTest, RetiringStalledSearchDoesNotBlockCaller)
+{
+    const std::wstring pipeName = UniquePipeName(L"AtriumEverythingRetire");
+    OneShotPipeServer stalled(pipeName);
+    ASSERT_TRUE(stalled.Ok());
+    const HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(notify, nullptr);
+    constexpr UINT kReadyMessage = WM_APP + 0x128;
+    {
+        atrium::everything::Options options;
+        options.timeoutMs = 8000;
+        options.target.sdk2WindowClass = L"AtriumEverythingNoSuchWindowClass";
+        options.target.sdk3Pipes = {pipeName};
+        auto cleanup = std::make_unique<atrium::AsyncCleanup>();
+        auto search = std::make_unique<atrium::everything::Search>(notify, kReadyMessage, options);
+        search->Query(L"stalled", 5);
+        ASSERT_TRUE(stalled.WaitRequest());
+
+        const ULONGLONG retireStart = GetTickCount64();
+        search->Stop();
+        std::shared_ptr<atrium::everything::Search> old(std::move(search));
+        cleanup->Enqueue([old = std::move(old)]() mutable { old.reset(); });
+        EXPECT_LT(GetTickCount64() - retireStart, 200u) << "switching the search backend must not wait for the in-flight request on the caller";
+
+        const ULONGLONG drainStart = GetTickCount64();
+        cleanup.reset(); // drains on the reaper: the cancelled pipe read must let the destructor finish promptly
+        EXPECT_LT(GetTickCount64() - drainStart, 1000u) << "an invalidated query must abandon the stalled IPC instead of waiting for its timeout";
+    }
+    DestroyWindow(notify);
+}
+
 TEST(EverythingSearchLiveTest, PublicSearchCompletesWhenEverythingIsRunning)
 {
     if (!EndpointPresent())
@@ -1181,10 +1357,6 @@ TEST(EverythingSearchLiveTest, PublicSearchCompletesWhenEverythingIsRunning)
         atrium::everything::Options options;
         options.timeoutMs = 3000;
         atrium::everything::Search search(notify, kReadyMessage, options);
-        if (!search.Available()) {
-            DestroyWindow(notify);
-            GTEST_SKIP() << "Everything IPC window is unavailable";
-        }
         const std::uint32_t id = search.Query(L"notepad", 5);
         bool got = false;
         const ULONGLONG deadline = GetTickCount64() + 6000;

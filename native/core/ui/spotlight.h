@@ -18,6 +18,7 @@
 #include <array>
 #include "motion.h"
 #include "shell/app_catalog.h"
+#include "shell/async_cleanup.h"
 #include "shell/everything_search.h"
 #include "shell/file_search.h"
 #include "ui/kit.h"
@@ -148,6 +149,9 @@ private:
     void EnsureFileSearch();
     void EnsureWslSearch();
     void ClearFileQueries();
+    void RetireFileSearch(std::unique_ptr<filesearch::FileSearch>& search);
+    void RetireEverythingSearch(std::unique_ptr<everything::Search>& search);
+    void RetireSearches();
     void AskFiles();
     bool FilterShown() const;
     void SetScope(Scope scope);   // that one, or all again when it already is
@@ -239,6 +243,7 @@ private:
     std::deque<std::wstring> recentAddJobs_;
     bool iconStop_ = false;
     std::thread iconThread_;
+    AsyncCleanup retired_; // destroyed first: drains retired searches before the surface goes away
 };
 
 } // namespace atrium

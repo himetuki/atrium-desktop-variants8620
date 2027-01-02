@@ -29,7 +29,9 @@ public:
     Search(const Search&) = delete;
     Search& operator=(const Search&) = delete;
 
-    bool Available() const;
+    // Signals the worker to abandon the current query and exit without waiting. The destructor
+    // joins the worker; UI code retires the object on a background cleanup queue.
+    void Stop();
     uint32_t Query(const std::wstring& text, size_t maxResults);
     bool Take(uint32_t requestId, std::vector<filesearch::Result>& out, uint64_t* totalMatchesOut = nullptr, bool* okOut = nullptr);
 

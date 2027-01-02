@@ -454,7 +454,13 @@ internal static class SettingsPersistence
             string text = File.ReadAllText(path, Encoding.UTF8);
             if (text.Length == 0) return new BarSettings();
             if (JsonNode.Parse(text) is JsonObject obj)
-                return BarSettings.FromJson(obj, new());
+            {
+                var settings = BarSettings.FromJson(obj, new());
+                // Existing files predate the separate AtriumIndexer switch. Keep their enhanced search
+                // allowed until the user explicitly turns it off and saves the new field.
+                if (!obj.ContainsKey("spotlightIndexer")) settings.SpotlightIndexer = true;
+                return settings;
+            }
         }
         catch (JsonException) { }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new BarSettings(); }

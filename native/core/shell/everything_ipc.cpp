@@ -20,6 +20,8 @@ constexpr size_t kList2ItemSize = 8;
 constexpr size_t kLegacyListHeaderSize = 28;
 constexpr size_t kLegacyItemSize = 12;
 
+bool Cancelled(const std::atomic<bool>* cancel) { return cancel && cancel->load(std::memory_order_relaxed); }
+
 void AppendU16(Bytes& out, std::uint16_t value)
 {
     out.push_back(static_cast<std::uint8_t>(value & 0xffu));
@@ -512,6 +514,8 @@ struct SearchMetadata {
 
 bool Expired(ULONGLONG deadline) { return deadline != 0 && GetTickCount64() >= deadline; }
 
+bool Stopped(ULONGLONG deadline, const std::atomic<bool>* cancel) { return Cancelled(cancel) || Expired(deadline); }
+
 void NotePathProperty(const Property& property, bool& hasFullPath, bool& hasPath, bool& hasName)
 {
     if ((property.flags & 0x3u) != 0 || !IsPStringType(property.type))
@@ -524,9 +528,9 @@ void NotePathProperty(const Property& property, bool& hasFullPath, bool& hasPath
         hasName = true;
 }
 
-bool ReadSearchMetadata(Reader& reader, SearchMetadata& metadata, ULONGLONG deadline)
+bool ReadSearchMetadata(Reader& reader, SearchMetadata& metadata, ULONGLONG deadline, const std::atomic<bool>* cancel)
 {
-    if (Expired(deadline))
+    if (Stopped(deadline, cancel))
         return false;
     std::uint32_t validFlags = 0;
     if (!reader.U32(validFlags))
@@ -551,7 +555,7 @@ bool ReadSearchMetadata(Reader& reader, SearchMetadata& metadata, ULONGLONG dead
     if (!reader.Vlq(sortCount) || sortCount > reader.Remaining() / 8)
         return false;
     for (size_t i = 0; i < sortCount; ++i) {
-        if (Expired(deadline))
+        if (Stopped(deadline, cancel))
             return false;
         std::uint32_t propertyId = 0;
         std::uint32_t sortFlags = 0;
@@ -566,7 +570,7 @@ bool ReadSearchMetadata(Reader& reader, SearchMetadata& metadata, ULONGLONG dead
     bool hasPath = false;
     bool hasName = false;
     for (size_t i = 0; i < propertyCount; ++i) {
-        if (Expired(deadline))
+        if (Stopped(deadline, cancel))
             return false;
         Property property;
         if (!reader.U32(property.id) || !reader.U32(property.flags) || !reader.U8(property.type))
@@ -653,16 +657,16 @@ bool ReadPropertyValue(Reader& reader, const Property& property, bool is64, Item
     return SkipPropertyValue(reader, property.type, is64);
 }
 
-bool ReadSearchItem(Reader& reader, const SearchMetadata& metadata, std::wstring& resolved, ULONGLONG deadline)
+bool ReadSearchItem(Reader& reader, const SearchMetadata& metadata, std::wstring& resolved, ULONGLONG deadline, const std::atomic<bool>* cancel)
 {
-    if (Expired(deadline))
+    if (Stopped(deadline, cancel))
         return false;
     std::uint8_t itemFlags = 0;
     if (!reader.U8(itemFlags))
         return false;
     ItemTexts texts;
     for (const Property& property : metadata.properties) {
-        if (Expired(deadline))
+        if (Stopped(deadline, cancel))
             return false;
         if (!ReadPropertyValue(reader, property, metadata.is64, texts))
             return false;
@@ -681,21 +685,22 @@ bool ReadSearchItem(Reader& reader, const SearchMetadata& metadata, std::wstring
 
 } // namespace
 
-bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut, ULONGLONG deadline)
+bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut, ULONGLONG deadline,
+                         const std::atomic<bool>* cancel)
 {
     paths.clear();
     if (totalMatchesOut)
         *totalMatchesOut = 0;
-    if (!data)
+    if (!data || Cancelled(cancel))
         return false;
     Reader reader(data, size);
     SearchMetadata metadata;
-    if (!ReadSearchMetadata(reader, metadata, deadline))
+    if (!ReadSearchMetadata(reader, metadata, deadline, cancel))
         return false;
     std::vector<std::wstring> parsed;
     for (size_t i = 0; i < metadata.viewportCount; ++i) {
         std::wstring resolved;
-        if (!ReadSearchItem(reader, metadata, resolved, deadline))
+        if (!ReadSearchItem(reader, metadata, resolved, deadline, cancel))
             return false;
         if (!resolved.empty())
             parsed.push_back(std::move(resolved));
@@ -751,25 +756,36 @@ struct PipeConnection {
     }
 };
 
-bool WaitOverlapped(HANDLE handle, HANDLE event, OVERLAPPED& overlapped, ULONGLONG deadline, DWORD& transferred)
+bool DoneOrCancelled(ULONGLONG deadline, const std::atomic<bool>* cancel) { return Cancelled(cancel) || (deadline != 0 && GetTickCount64() >= deadline); }
+
+bool WaitOverlapped(HANDLE handle, HANDLE event, OVERLAPPED& overlapped, ULONGLONG deadline, const std::atomic<bool>* cancel, DWORD& transferred)
 {
-    const ULONGLONG now = GetTickCount64();
-    const DWORD waitMs = now >= deadline ? 0u : static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, std::numeric_limits<DWORD>::max()));
-    const DWORD wait = WaitForSingleObject(event, waitMs);
-    if (wait != WAIT_OBJECT_0) {
-        CancelIoEx(handle, &overlapped);
-        DWORD ignored = 0;
-        GetOverlappedResult(handle, &overlapped, &ignored, TRUE);
-        return false;
+    for (;;) {
+        if (DoneOrCancelled(deadline, cancel)) {
+            CancelIoEx(handle, &overlapped);
+            DWORD ignored = 0;
+            GetOverlappedResult(handle, &overlapped, &ignored, TRUE);
+            return false;
+        }
+        const ULONGLONG now = GetTickCount64();
+        const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 25));
+        const DWORD wait = WaitForSingleObject(event, waitMs);
+        if (wait == WAIT_OBJECT_0)
+            return GetOverlappedResult(handle, &overlapped, &transferred, FALSE) != FALSE;
+        if (wait != WAIT_TIMEOUT) {
+            CancelIoEx(handle, &overlapped);
+            DWORD ignored = 0;
+            GetOverlappedResult(handle, &overlapped, &ignored, TRUE);
+            return false;
+        }
     }
-    return GetOverlappedResult(handle, &overlapped, &transferred, FALSE) != FALSE;
 }
 
-bool PipeWrite(PipeConnection& pipe, const void* data, size_t size, ULONGLONG deadline)
+bool PipeWrite(PipeConnection& pipe, const void* data, size_t size, ULONGLONG deadline, const std::atomic<bool>* cancel)
 {
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     while (size > 0) {
-        if (GetTickCount64() >= deadline)
+        if (DoneOrCancelled(deadline, cancel))
             return false;
         const size_t chunk = std::min<size_t>(size, kPipeIoChunk);
         OVERLAPPED overlapped{};
@@ -781,22 +797,22 @@ bool PipeWrite(PipeConnection& pipe, const void* data, size_t size, ULONGLONG de
             if (written == 0)
                 return false;
         } else {
-            if (GetLastError() != ERROR_IO_PENDING || !WaitOverlapped(pipe.handle, pipe.event, overlapped, deadline, written) || written == 0)
+            if (GetLastError() != ERROR_IO_PENDING || !WaitOverlapped(pipe.handle, pipe.event, overlapped, deadline, cancel, written) || written == 0)
                 return false;
         }
         bytes += written;
         size -= written;
-        if (GetTickCount64() >= deadline)
+        if (DoneOrCancelled(deadline, cancel))
             return false;
     }
     return true;
 }
 
-bool PipeReadExact(PipeConnection& pipe, void* data, size_t size, ULONGLONG deadline)
+bool PipeReadExact(PipeConnection& pipe, void* data, size_t size, ULONGLONG deadline, const std::atomic<bool>* cancel)
 {
     auto* bytes = static_cast<std::uint8_t*>(data);
     while (size > 0) {
-        if (GetTickCount64() >= deadline)
+        if (DoneOrCancelled(deadline, cancel))
             return false;
         const size_t chunk = std::min<size_t>(size, kPipeIoChunk);
         OVERLAPPED overlapped{};
@@ -808,24 +824,24 @@ bool PipeReadExact(PipeConnection& pipe, void* data, size_t size, ULONGLONG dead
             if (read == 0)
                 return false;
         } else {
-            if (GetLastError() != ERROR_IO_PENDING || !WaitOverlapped(pipe.handle, pipe.event, overlapped, deadline, read) || read == 0)
+            if (GetLastError() != ERROR_IO_PENDING || !WaitOverlapped(pipe.handle, pipe.event, overlapped, deadline, cancel, read) || read == 0)
                 return false;
         }
         bytes += read;
         size -= read;
-        if (GetTickCount64() >= deadline)
+        if (DoneOrCancelled(deadline, cancel))
             return false;
     }
     return true;
 }
 
-bool OpenAnyPipe(const std::vector<std::wstring>& names, ULONGLONG deadline, PipeConnection& pipe)
+bool OpenAnyPipe(const std::vector<std::wstring>& names, ULONGLONG deadline, const std::atomic<bool>* cancel, PipeConnection& pipe)
 {
     for (const std::wstring& name : names) {
         if (name.empty())
             continue;
         for (;;) {
-            if (GetTickCount64() >= deadline)
+            if (DoneOrCancelled(deadline, cancel))
                 return false;
             HANDLE handle = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
             if (handle != INVALID_HANDLE_VALUE) {
@@ -841,37 +857,42 @@ bool OpenAnyPipe(const std::vector<std::wstring>& names, ULONGLONG deadline, Pip
             const DWORD error = GetLastError();
             if (error != ERROR_PIPE_BUSY)
                 break;
-            const ULONGLONG now = GetTickCount64();
-            if (now >= deadline)
-                return false;
-            const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, std::numeric_limits<DWORD>::max()));
-            if (!WaitNamedPipeW(name.c_str(), waitMs))
-                break;
+            for (;;) {
+                if (DoneOrCancelled(deadline, cancel))
+                    return false;
+                const ULONGLONG now = GetTickCount64();
+                const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 25));
+                if (WaitNamedPipeW(name.c_str(), waitMs))
+                    break;
+                const DWORD waitError = GetLastError();
+                if (waitError != ERROR_SEM_TIMEOUT && waitError != WAIT_TIMEOUT && waitError != 0)
+                    return false;
+            }
         }
     }
     return false;
 }
 
-bool SendPipeCommand(PipeConnection& pipe, DWORD command, const Bytes& payload, ULONGLONG deadline)
+bool SendPipeCommand(PipeConnection& pipe, DWORD command, const Bytes& payload, ULONGLONG deadline, const std::atomic<bool>* cancel)
 {
-    if (payload.size() > std::numeric_limits<DWORD>::max())
+    if (DoneOrCancelled(deadline, cancel) || payload.size() > std::numeric_limits<DWORD>::max())
         return false;
     Bytes message;
     message.reserve(8 + payload.size());
     AppendU32(message, command);
     AppendU32(message, static_cast<DWORD>(payload.size()));
     message.insert(message.end(), payload.begin(), payload.end());
-    return PipeWrite(pipe, message.data(), message.size(), deadline);
+    return PipeWrite(pipe, message.data(), message.size(), deadline, cancel);
 }
 
-bool ReadPipeResponse(PipeConnection& pipe, ULONGLONG deadline, Bytes& payload)
+bool ReadPipeResponse(PipeConnection& pipe, ULONGLONG deadline, const std::atomic<bool>* cancel, Bytes& payload)
 {
     payload.clear();
     for (;;) {
-        if (GetTickCount64() >= deadline)
+        if (DoneOrCancelled(deadline, cancel))
             return false;
         std::uint8_t header[8]{};
-        if (!PipeReadExact(pipe, header, sizeof(header), deadline))
+        if (!PipeReadExact(pipe, header, sizeof(header), deadline, cancel))
             return false;
         const DWORD code = PeekU32(header);
         const DWORD size = PeekU32(header + 4);
@@ -882,7 +903,7 @@ bool ReadPipeResponse(PipeConnection& pipe, ULONGLONG deadline, Bytes& payload)
                 return false; // a continuation frame must make progress
             const size_t offset = payload.size();
             payload.resize(offset + size);
-            if (size != 0 && !PipeReadExact(pipe, payload.data() + offset, size, deadline))
+            if (size != 0 && !PipeReadExact(pipe, payload.data() + offset, size, deadline, cancel))
                 return false;
             if (code == sdk3::kResponseOk)
                 return true;
@@ -892,7 +913,7 @@ bool ReadPipeResponse(PipeConnection& pipe, ULONGLONG deadline, Bytes& payload)
         size_t remaining = size;
         while (remaining > 0) {
             const size_t chunk = std::min<size_t>(remaining, sizeof(sink));
-            if (!PipeReadExact(pipe, sink, chunk, deadline))
+            if (!PipeReadExact(pipe, sink, chunk, deadline, cancel))
                 break;
             remaining -= chunk;
         }
@@ -900,25 +921,27 @@ bool ReadPipeResponse(PipeConnection& pipe, ULONGLONG deadline, Bytes& payload)
     }
 }
 
-bool QuerySdk3(const std::wstring& text, size_t maxResults, ULONGLONG deadline, const Target& target, std::vector<std::wstring>& paths,
-               std::uint64_t& totalMatches)
+bool QuerySdk3(const std::wstring& text, size_t maxResults, ULONGLONG deadline, const Target& target, const std::atomic<bool>* cancel,
+               std::vector<std::wstring>& paths, std::uint64_t& totalMatches)
 {
     paths.clear();
     totalMatches = 0;
+    if (DoneOrCancelled(deadline, cancel))
+        return false;
     const std::vector<std::wstring> pipes = target.sdk3Pipes.empty() ? DefaultNamedPipes() : target.sdk3Pipes;
     PipeConnection pipe;
-    if (!OpenAnyPipe(pipes, deadline, pipe))
+    if (!OpenAnyPipe(pipes, deadline, cancel, pipe))
         return false;
     const Bytes request = sdk3::BuildSearchRequest(text, maxResults);
     if (request.empty())
         return false;
-    if (!SendPipeCommand(pipe, sdk3::kCommandSearch, request, deadline))
+    if (!SendPipeCommand(pipe, sdk3::kCommandSearch, request, deadline, cancel))
         return false;
     Bytes response;
-    if (!ReadPipeResponse(pipe, deadline, response))
+    if (!ReadPipeResponse(pipe, deadline, cancel, response))
         return false;
     std::vector<std::wstring> parsed;
-    if (!sdk3::ParseSearchResponse(response.data(), response.size(), parsed, &totalMatches, deadline))
+    if (!sdk3::ParseSearchResponse(response.data(), response.size(), parsed, &totalMatches, deadline, cancel))
         return false;
     paths = std::move(parsed);
     return true;
@@ -988,9 +1011,9 @@ struct ReplyWindowGuard {
     ReplyWindowGuard& operator=(const ReplyWindowGuard&) = delete;
 };
 
-bool SendWindowQuery(HWND everything, HWND reply, ReplyState& state, DWORD copyData, const Bytes& request, ULONGLONG deadline)
+bool SendWindowQuery(HWND everything, HWND reply, ReplyState& state, DWORD copyData, const Bytes& request, ULONGLONG deadline, const std::atomic<bool>* cancel)
 {
-    if (request.size() > std::numeric_limits<DWORD>::max())
+    if (DoneOrCancelled(deadline, cancel) || request.size() > std::numeric_limits<DWORD>::max())
         return false;
     state.received = false;
     state.bytes.clear();
@@ -998,19 +1021,30 @@ bool SendWindowQuery(HWND everything, HWND reply, ReplyState& state, DWORD copyD
     copy.dwData = copyData;
     copy.cbData = static_cast<DWORD>(request.size());
     copy.lpData = const_cast<std::uint8_t*>(request.data());
-    const ULONGLONG now = GetTickCount64();
-    if (now >= deadline)
-        return false;
-    const DWORD timeoutMs = static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, std::numeric_limits<DWORD>::max()));
-    DWORD_PTR result = 0;
-    const LRESULT sent = SendMessageTimeoutW(everything, WM_COPYDATA, reinterpret_cast<WPARAM>(reply), reinterpret_cast<LPARAM>(&copy),
-                                             SMTO_ABORTIFHUNG | SMTO_BLOCK, timeoutMs, &result);
-    if (sent == 0 || result == 0)
-        return false;
-    while (!state.received) {
-        const ULONGLONG current = GetTickCount64();
-        if (current >= deadline)
+    for (;;) {
+        if (DoneOrCancelled(deadline, cancel))
             return false;
+        const ULONGLONG now = GetTickCount64();
+        const DWORD timeoutMs = static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 100));
+        DWORD_PTR result = 0;
+        SetLastError(0);
+        const LRESULT sent = SendMessageTimeoutW(everything, WM_COPYDATA, reinterpret_cast<WPARAM>(reply), reinterpret_cast<LPARAM>(&copy),
+                                                 SMTO_ABORTIFHUNG | SMTO_BLOCK, timeoutMs, &result);
+        if (sent != 0) {
+            if (result == 0)
+                return false;
+            break;
+        }
+        const DWORD error = GetLastError();
+        if (DoneOrCancelled(deadline, cancel))
+            return false;
+        if (error != ERROR_TIMEOUT && error != 0)
+            return false;
+    }
+    while (!state.received) {
+        if (DoneOrCancelled(deadline, cancel))
+            return false;
+        const ULONGLONG current = GetTickCount64();
         const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(deadline - current, 25));
         MsgWaitForMultipleObjects(0, nullptr, FALSE, waitMs, QS_ALLINPUT);
         MSG message{};
@@ -1020,16 +1054,18 @@ bool SendWindowQuery(HWND everything, HWND reply, ReplyState& state, DWORD copyD
             if (state.received)
                 break;
         }
+        if (DoneOrCancelled(deadline, cancel))
+            return false;
     }
     return true;
 }
 
-bool QuerySdk2(const std::wstring& text, size_t maxResults, ULONGLONG deadline, const Target& target, std::vector<std::wstring>& paths,
-               std::uint64_t& totalMatches)
+bool QuerySdk2(const std::wstring& text, size_t maxResults, ULONGLONG deadline, const Target& target, const std::atomic<bool>* cancel,
+               std::vector<std::wstring>& paths, std::uint64_t& totalMatches)
 {
     paths.clear();
     totalMatches = 0;
-    if (target.sdk2WindowClass.empty() || !EnsureReplyClass())
+    if (DoneOrCancelled(deadline, cancel) || target.sdk2WindowClass.empty() || !EnsureReplyClass())
         return false;
     const HWND everything = FindWindowW(target.sdk2WindowClass.c_str(), nullptr);
     if (!everything)
@@ -1043,15 +1079,16 @@ bool QuerySdk2(const std::wstring& text, size_t maxResults, ULONGLONG deadline, 
     const DWORD replyWindow = static_cast<DWORD>(reinterpret_cast<DWORD_PTR>(reply));
     // Everything 1.4.1+ and 1.5: structured Query2 with full paths and an explicit sort.
     state.message = sdk2::kReplyMessage;
-    if (SendWindowQuery(everything, reply, state, sdk2::kCopyDataQuery2W, sdk2::BuildQuery2W(text, maxResults, replyWindow, state.message), deadline) &&
+    if (SendWindowQuery(everything, reply, state, sdk2::kCopyDataQuery2W, sdk2::BuildQuery2W(text, maxResults, replyWindow, state.message), deadline, cancel) &&
         sdk2::ParseList2W(state.bytes.data(), state.bytes.size(), maxResults, paths, &totalMatches))
         return true;
     // Everything 1.4.0: legacy Query format. A fresh reply id ignores any late Query2 answer.
     paths.clear();
     totalMatches = 0;
     state.message = 1;
-    if (GetTickCount64() < deadline &&
-        SendWindowQuery(everything, reply, state, sdk2::kCopyDataQueryW, sdk2::BuildLegacyQueryW(text, maxResults, replyWindow, state.message), deadline) &&
+    if (!DoneOrCancelled(deadline, cancel) &&
+        SendWindowQuery(everything, reply, state, sdk2::kCopyDataQueryW, sdk2::BuildLegacyQueryW(text, maxResults, replyWindow, state.message), deadline,
+                        cancel) &&
         sdk2::ParseLegacyListW(state.bytes.data(), state.bytes.size(), maxResults, paths, &totalMatches))
         return true;
     paths.clear();
@@ -1082,10 +1119,10 @@ std::vector<std::wstring> DefaultNamedPipes()
 
 bool EndpointPresent(const std::wstring& sdk2WindowClass) { return !sdk2WindowClass.empty() && FindWindowW(sdk2WindowClass.c_str(), nullptr) != nullptr; }
 
-Exchange Query(const std::wstring& text, size_t maxResults, DWORD timeoutMs, const Target& target)
+Exchange Query(const std::wstring& text, size_t maxResults, DWORD timeoutMs, const Target& target, const std::atomic<bool>* cancel)
 {
     Exchange exchange;
-    if (text.empty() || maxResults == 0)
+    if (text.empty() || maxResults == 0 || Cancelled(cancel))
         return exchange;
     const ULONGLONG started = GetTickCount64();
     const DWORD totalMs = std::max<DWORD>(timeoutMs, 1);
@@ -1096,14 +1133,14 @@ Exchange Query(const std::wstring& text, size_t maxResults, DWORD timeoutMs, con
     const ULONGLONG sdk3Deadline = started + (sdk2Reserve < totalMs ? totalMs - sdk2Reserve : totalMs);
     std::vector<std::wstring> paths;
     std::uint64_t totalMatches = 0;
-    if (QuerySdk3(text, maxResults, sdk3Deadline, target, paths, totalMatches)) {
+    if (!Cancelled(cancel) && QuerySdk3(text, maxResults, sdk3Deadline, target, cancel, paths, totalMatches)) {
         exchange.ok = true;
         exchange.namedPipe = true;
         exchange.paths = std::move(paths);
         exchange.totalMatches = totalMatches;
         return exchange;
     }
-    if (GetTickCount64() < deadline && QuerySdk2(text, maxResults, deadline, target, paths, totalMatches)) {
+    if (!DoneOrCancelled(deadline, cancel) && QuerySdk2(text, maxResults, deadline, target, cancel, paths, totalMatches)) {
         exchange.ok = true;
         exchange.namedPipe = false;
         exchange.paths = std::move(paths);

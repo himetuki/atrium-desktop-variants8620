@@ -80,6 +80,7 @@ add_library(atrium_core_lib STATIC
     shell/system_search.cpp
     shell/system_search_scope.cpp
     shell/file_search.cpp
+    shell/async_cleanup.cpp
     shell/everything_ipc.cpp
     shell/everything_search.cpp
     shell/wsl_snapshot.cpp

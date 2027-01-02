@@ -117,10 +117,33 @@ void Spotlight::SetSearchOptions(const SearchOptions& options)
     searchOptions_ = options;
     if (Visible())
         Close();
-    fileSearch_.reset();
-    everythingSearch_.reset();
-    wslSearch_.reset();
+    RetireSearches();
     ClearFileQueries();
+}
+
+void Spotlight::RetireFileSearch(std::unique_ptr<filesearch::FileSearch>& search)
+{
+    if (!search)
+        return;
+    search->Cancel(); // wake its workers now; joining happens on the cleanup thread
+    std::shared_ptr<filesearch::FileSearch> old(std::move(search));
+    retired_.Enqueue([old = std::move(old)]() mutable { old.reset(); });
+}
+
+void Spotlight::RetireEverythingSearch(std::unique_ptr<everything::Search>& search)
+{
+    if (!search)
+        return;
+    search->Stop();
+    std::shared_ptr<everything::Search> old(std::move(search));
+    retired_.Enqueue([old = std::move(old)]() mutable { old.reset(); });
+}
+
+void Spotlight::RetireSearches()
+{
+    RetireFileSearch(fileSearch_);
+    RetireEverythingSearch(everythingSearch_);
+    RetireFileSearch(wslSearch_);
 }
 
 void Spotlight::ClearFileQueries()
@@ -163,6 +186,7 @@ void Spotlight::EnsureWslSearch()
 
 Spotlight::~Spotlight()
 {
+    RetireSearches();
     if (mouseWatcherToken_ > 0)
         KeyboardHook::Instance().RemoveMouseDownWatcher(std::exchange(mouseWatcherToken_, 0));
     {
@@ -433,7 +457,7 @@ void Spotlight::AskFiles()
         waitingWsl_ = false;
         return;
     }
-    if (everythingSearch_ && everythingSearch_->Available()) {
+    if (everythingSearch_) {
         wslStandalone_ = false;
         mixedWsl_ = includeWsl_ && wslInstalled_ && source != Source::Windows;
         waitingWsl_ = mixedWsl_;

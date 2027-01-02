@@ -50,6 +50,7 @@ public:
     FileSearch& operator=(const FileSearch&) = delete;
 
     void Start();
+    void Cancel(); // signal workers and any active query to stop without joining (for background retirement)
     void Stop();
     // A mixed search may deliver local results first, then the merged list for the same request.
     // WSL is searched only with includeWsl, whatever the Windows source; "wsl:" then searches WSL alone.

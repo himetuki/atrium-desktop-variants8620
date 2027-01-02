@@ -1,5 +1,6 @@
 // Unit and lifecycle tests for atrium::filesearch::FileSearch client API and fallback indexing.
 #include "shell/file_search.h"
+#include "shell/async_cleanup.h"
 
 #include "frecency_store.h"
 #include "index_protocol.h"
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -87,6 +89,53 @@ TEST(FileSearchClientTest, StartQuerySupersedeTakeAndStopCleanly)
 
     // Stop must join all threads promptly even if fallback walking is still underway.
     search.Stop();
+}
+
+TEST(FileSearchClientTest, RetiringColdFallbackDoesNotBlockCaller)
+{
+    wchar_t tempBuf[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempBuf);
+    const std::filesystem::path root =
+        std::filesystem::path(tempBuf) / (L"atrium-fb-retire-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    std::filesystem::create_directories(root);
+    HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ASSERT_NE(gate, nullptr);
+    const MessageWindow win;
+    ASSERT_NE(win.hwnd, nullptr);
+
+    Options opts;
+    opts.disableService = true;
+    opts.fallbackUserFolders = true;
+    opts.waitForCompleteFallback = true;
+    opts.fallbackRootsOverride = {root.wstring()};
+    opts.fallbackBuildGate = gate;
+    auto cleanup = std::make_unique<atrium::AsyncCleanup>();
+    auto search = std::make_unique<FileSearch>(win.hwnd, kSearchReadyMsg, opts);
+    search->Start();
+    const uint32_t qid = search->Query(L"coldmatch", 10);
+    const ULONGLONG readyDeadline = GetTickCount64() + 3000;
+    while (GetTickCount64() < readyDeadline) {
+        const Status st = search->GetStatus();
+        if (st.source == Source::UserFolders && st.indexing)
+            break;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+    }
+    ASSERT_EQ(search->GetStatus().source, Source::UserFolders);
+    ASSERT_TRUE(search->GetStatus().indexing);
+
+    const ULONGLONG retireStart = GetTickCount64();
+    search->Cancel();
+    std::shared_ptr<FileSearch> old(std::move(search));
+    cleanup->Enqueue([old = std::move(old)]() mutable { old.reset(); });
+    EXPECT_LT(GetTickCount64() - retireStart, 200u) << "retiring the old search must not wait on the caller";
+
+    const ULONGLONG drainStart = GetTickCount64();
+    cleanup.reset();
+    EXPECT_LT(GetTickCount64() - drainStart, 1500u) << "a cancelled cold fallback query must stop without waiting on the build gate";
+    EXPECT_FALSE(WaitForSearchMessage(win.hwnd, qid, 50));
+    CloseHandle(gate);
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
 }
 
 std::wstring LocateBuiltIndexerExe()

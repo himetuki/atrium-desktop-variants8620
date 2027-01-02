@@ -618,8 +618,17 @@ struct FileSearch::Impl {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         const std::vector<std::wstring> roots = options.fallbackRootsOverride.empty() ? DiscoverFallbackRoots() : options.fallbackRootsOverride;
         HANDLE stopEv = fallbackStopEvent.handle;
-        if (options.fallbackBuildGate)
-            WaitForSingleObject(options.fallbackBuildGate, 5000);
+        if (options.fallbackBuildGate) {
+            HANDLE waits[2] = {options.fallbackBuildGate, stopEv};
+            const DWORD waited = WaitForMultipleObjects(2, waits, FALSE, 5000);
+            if (waited == WAIT_OBJECT_0 + 1) {
+                fallbackComplete.store(false, std::memory_order_release);
+                fallbackIndexing.store(false, std::memory_order_release);
+                NotifyQueryWaiters();
+                UpdateFallbackStatus();
+                return;
+            }
+        }
 
         for (const std::wstring& rootPath : roots) {
             if (WaitForSingleObject(stopEv, 0) != WAIT_TIMEOUT)
@@ -916,6 +925,30 @@ void FileSearch::Start()
     impl_->started = true;
 }
 
+void FileSearch::Cancel()
+{
+    std::lock_guard lock(impl_->lifecycleMutex);
+    if (!impl_->started)
+        return;
+    if (impl_->stopEvent.Valid())
+        SetEvent(impl_->stopEvent.handle);
+    {
+        std::lock_guard qLock(impl_->queryMutex);
+        impl_->queryStop = true;
+        impl_->pendingQuery.reset();
+        impl_->waitingForWsl.reset();
+        impl_->pendingOpened.clear();
+    }
+    impl_->queryCv.notify_all();
+    {
+        std::lock_guard fallbackLock(impl_->fallbackLifecycleMutex);
+        impl_->fallbackCancelled.store(true, std::memory_order_release);
+        impl_->fallbackComplete.store(false, std::memory_order_release);
+        if (impl_->fallbackStopEvent.Valid())
+            SetEvent(impl_->fallbackStopEvent.handle);
+    }
+}
+
 void FileSearch::Stop()
 {
     std::lock_guard lock(impl_->lifecycleMutex);
@@ -931,6 +964,13 @@ void FileSearch::Stop()
         impl_->pendingOpened.clear();
     }
     impl_->queryCv.notify_all();
+    {
+        std::lock_guard fallbackLock(impl_->fallbackLifecycleMutex);
+        impl_->fallbackCancelled.store(true, std::memory_order_release);
+        impl_->fallbackComplete.store(false, std::memory_order_release);
+        if (impl_->fallbackStopEvent.Valid())
+            SetEvent(impl_->fallbackStopEvent.handle);
+    }
 
     if (impl_->monitorThread.joinable())
         impl_->monitorThread.join();

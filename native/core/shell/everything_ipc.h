@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -27,8 +28,9 @@ struct Exchange {
 
 // One search: Everything 1.5's SDK 3 named pipe first, then the SDK 2 window-message IPC that
 // both Everything 1.4 and 1.5 answer. Bounded by timeoutMs. Search text is passed through
-// verbatim, with the SDK defaults (name ascending, no match-path override).
-Exchange Query(const std::wstring& text, size_t maxResults, DWORD timeoutMs, const Target& target = {});
+// verbatim, with the SDK defaults (name ascending, no match-path override). If `cancel` is set
+// and becomes true, outstanding pipe waits and response parsing are aborted promptly.
+Exchange Query(const std::wstring& text, size_t maxResults, DWORD timeoutMs, const Target& target = {}, const std::atomic<bool>* cancel = nullptr);
 
 // Whether the SDK 2 IPC window exists (Everything 1.4 and 1.5 both create it while running).
 bool EndpointPresent(const std::wstring& sdk2WindowClass = L"EVERYTHING_TASKBAR_NOTIFICATION");
@@ -68,7 +70,7 @@ inline constexpr DWORD kPropertyIdFullPath = 240;
 // FULL_PATH with the SDK's default name-ascending sort. Returns empty on encoding failure.
 std::vector<std::uint8_t> BuildSearchRequest(const std::wstring& text, size_t maxResults);
 bool ParseSearchResponse(const std::uint8_t* data, size_t size, std::vector<std::wstring>& paths, std::uint64_t* totalMatchesOut = nullptr,
-                         ULONGLONG deadline = 0);
+                         ULONGLONG deadline = 0, const std::atomic<bool>* cancel = nullptr);
 
 } // namespace sdk3
 

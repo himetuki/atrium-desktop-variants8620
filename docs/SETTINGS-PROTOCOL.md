@@ -84,7 +84,7 @@
 | `spotlightWsl` | bool | | true | 聚焦搜索查找正在运行的 WSL 发行版的用户主目录，并允许用 `wsl:` 单独查找。与增强搜索无关。关闭后不再读取 WSL，`wsl:` 也不返回结果。文件名索引只保存在当前用户的 Atrium 进程内。 |
 | `spotlightShortcut` | string | `alt+space` / `ctrl+space` / `off` | `alt+space` | 开启聚焦搜索后，快捷键可独立于两个图标使用。`off` 仅关闭快捷键。 |
 | `spotlightEverything` | bool | | false | 与 Everything 联动：通过 Everything SDK 进程间通信使用现有 Everything 1.4/1.5 的数据库，不启动额外的索引服务。Windows 文件查询优先使用 Everything；失败时可由已启用的 `spotlightIndexer` 接管，否则按 `spotlightEverythingFallback` 处理。与 `spotlightIndexer` 独立，可同时开启；缺少此键的旧设置保持关闭。 |
-| `spotlightIndexer` | bool | | false | 允许使用 Atrium 自带的 `AtriumIndexer` NTFS 索引服务为聚焦搜索提供文件结果。默认关闭。与 `spotlightEverything` 独立：只开本项时由服务提供全盘结果，服务不可用时按原有逻辑回退到个人文件夹；两项都开时 Everything 不可用或查询失败后由本项接管。 |
+| `spotlightIndexer` | bool | | false | 允许使用 Atrium 自带的 `AtriumIndexer` NTFS 索引服务为聚焦搜索提供文件结果。新配置默认关闭；缺少此键的旧配置按旧版增强搜索行为视为开启，只有显式保存为 `false` 才关闭。设置页的“增强搜索”开关同时反映该值和服务的实际安装状态。与 `spotlightEverything` 独立：只开本项时由服务提供全盘结果，服务不可用时按原有逻辑回退到个人文件夹；两项都开时 Everything 不可用或查询失败后由本项接管。 |
 | `spotlightEverythingPath` | string | | `""` | 兼容保留的 Everything 路径；SDK 进程间通信不需要此路径。 |
 | `spotlightEverythingTimeoutMs` | number | 500–30000 ms | 5000 | 每次 Everything IPC 查询的超时预算，包含 SDK 3 管道和 SDK 2 回退；文件属性读取等后处理不在该预算内。 |
 | `spotlightEverythingFallback` | string | `userfolders` / `none` | `userfolders` | Everything 启用时的个人文件夹回退。`userfolders`：Everything 进程不可用或查询失败后，若未启用 `spotlightIndexer` 则搜索个人文件夹；两项都开时先尝试 AtriumIndexer 服务，服务不可用再搜索个人文件夹。`none`：不回退到个人文件夹；未启用 `spotlightIndexer` 或该服务不可用时，本次请求不返回 Windows 文件结果。WSL 查询不受此回退影响。 |

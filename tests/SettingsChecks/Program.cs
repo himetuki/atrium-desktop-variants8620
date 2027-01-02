@@ -532,6 +532,25 @@ Require(new PinnedApp("Explorer", "", "", "Microsoft.Windows.Explorer").AllowsMu
     Require(BarSettings.FromJson(new JsonObject { ["spotlightEverythingTimeoutMs"] = 50.0 }, new()).SpotlightEverythingTimeoutMs == 500 &&
             BarSettings.FromJson(new JsonObject { ["spotlightEverythingFallback"] = "bad" }, new()).SpotlightEverythingFallback == "userfolders",
         "The Everything timeout and fallback must be clamped to their documented ranges.");
+    string legacySpotlightPath = Path.Combine(Path.GetTempPath(), "atrium-legacy-spotlight-" + Guid.NewGuid().ToString("N") + ".json");
+    try
+    {
+        File.WriteAllText(legacySpotlightPath, """{"version":7,"spotlight":true,"spotlightWsl":true}""");
+        var legacySpotlightBackend = SettingsPersistence.ReadSettings(legacySpotlightPath);
+        Require(legacySpotlightBackend.SpotlightIndexer && !legacySpotlightBackend.SpotlightEverything,
+            "Legacy settings without spotlightIndexer must keep enhanced search allowed and Everything off.");
+        legacySpotlightBackend.SpotlightIndexer = false;
+        File.WriteAllText(legacySpotlightPath, legacySpotlightBackend.ToJson().ToJsonString());
+        Require(!SettingsPersistence.ReadSettings(legacySpotlightPath).SpotlightIndexer,
+            "Saving spotlightIndexer=false must disable enhanced search after an upgrade read.");
+    }
+    finally
+    {
+        if (File.Exists(legacySpotlightPath)) File.Delete(legacySpotlightPath);
+    }
+    string missingSpotlightPath = Path.Combine(Path.GetTempPath(), "atrium-missing-spotlight-" + Guid.NewGuid().ToString("N") + ".json");
+    Require(!SettingsPersistence.ReadSettings(missingSpotlightPath).SpotlightIndexer,
+        "A new installation still defaults the indexer service switch off.");
     var packSettings = BarSettings.FromJson(JsonNode.Parse("""{"iconPack":" MyPack "}""")!.AsObject(), new());
     Require(packSettings.IconPack == "MyPack" && BarSettings.FromJson(packSettings.ToJson(), new()).SameAs(packSettings) &&
             !extrasDefault.SameAs(packSettings) &&
